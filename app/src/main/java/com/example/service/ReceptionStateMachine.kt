@@ -330,9 +330,9 @@ class ReceptionStateMachine(
       val heard = asrResult.voiceDetectedInWindow
       val title = if (heard) "Voz captada en recepción" else "Visita en recepción"
       val body = if (heard) {
-        "Se detectó habla en recepción (${settings.receptionListenTimeoutSeconds}s). Esperando respuesta o acción rápida."
+        "Se detectó habla en recepción, pero no se obtuvo texto claro. La visita queda pendiente de atención."
       } else {
-        "Ventana de escucha completada (${settings.receptionListenTimeoutSeconds}s). ${asrResult.statusReason}"
+        "Turno de escucha completado. ${asrResult.statusReason}"
       }
       val notifyState = hostBridge.dispatchEpisodeNotification(
         origin = NotificationOrigin.RECEPCION,
@@ -534,7 +534,7 @@ class ReceptionStateMachine(
         )
         persistEpisode(askEp)
         addTurn(episodeId, "LIBIAMA", clip?.title ?: promptSit.suggestedScript, decisionReason = "Invitar al visitante a indicar motivo", situation = promptSit)
-        _lastResponseConfirmation.value = "Saludo oído → pidiendo motivo (${settings.receptionListenTimeoutSeconds}s)"
+        _lastResponseConfirmation.value = "Saludo oído → preguntando el motivo de la visita."
         listenFollowUpJob?.cancel()
         listenFollowUpJob = scope.launch {
           val waitMs = if (clip != null) ((clip.durationSeconds).coerceIn(1, 5) * 1000L) + 350L else 180L

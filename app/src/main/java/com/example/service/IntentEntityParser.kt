@@ -105,9 +105,14 @@ object IntentEntityParser {
   )
 
   private val greetingKeywords = listOf(
-    "hola", "buenos dias", "buenas tardes", "buenas noches", "buenas",
-    "con permiso", "permiso", "oiga", "disculpe", "saludos", "que bola",
-    "como andan", "alguien ahi", "hay alguien", "hola buenas"
+    "hola", "hola senora", "hola senor", "hola muchacho", "hola joven",
+    "buenos dias", "buen dia", "buenas tardes", "buenas noches", "buenas",
+    "buenas senora", "buenas senor", "buenas muchacho", "buenas familia",
+    "que tal", "como esta", "como estan", "con permiso", "permiso", "oiga",
+    "disculpe", "saludos", "que bola", "como andan", "alguien ahi",
+    "hay alguien", "hay alguien en casa", "se puede", "me escucha",
+    "quien esta ahi", "estoy en la puerta", "vengo a ver a alguien",
+    "libiama", "libiana", "libana", "libiama hola", "libiana hola", "libana hola"
   )
 
   private val deliveryTypeMap = mapOf(

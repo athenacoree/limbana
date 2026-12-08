@@ -113,15 +113,42 @@ class ReceptionStateMachine(
     _lastResponseConfirmation.value = "Escuchando tu voz… puedes hablar con naturalidad."
     hostBridge.onEpisodeAutomationEvent(com.example.data.model.AutomationTrigger.VISITA_DETECTADA, detectedEp)
 
-    if (settings.voiceRecognitionEnabled) {
-      beginListeningTurn(scope, episodeId)
+    // A voice onset is treated as a visitor arrival too: greet first, then listen for
+    // the visitor's request. This gives people who say "hola/buenas" a spoken response.
+    val greetingSituation = if (settings.homeMode == HomeMode.NOCTURNO) {
+      AudioSituation.NOCTURNO
     } else {
-      val greetingSituation = if (settings.homeMode == HomeMode.NOCTURNO) {
-        AudioSituation.NOCTURNO
-      } else {
-        AudioSituation.SALUDO_INICIAL
+      AudioSituation.SALUDO_INICIAL
+    }
+    val greetingClip = playHumanSituation(greetingSituation, episodeId)
+    val greetingEp = detectedEp.copy(
+      state = ReceptionEpisodeState.GREETING_PLAYING,
+      playedSituation = greetingSituation,
+      playedClipTitle = greetingClip?.title ?: missingLabel(greetingSituation),
+      updatedAtMillis = System.currentTimeMillis()
+    )
+    persistEpisode(greetingEp)
+    addTurn(
+      episodeId,
+      "LIBIAMA",
+      greetingClip?.title ?: greetingSituation.suggestedScript,
+      decisionReason = "Bienvenida automática tras detectar voz",
+      situation = greetingSituation
+    )
+    _lastResponseConfirmation.value = "Voz detectada → ${greetingClip?.title ?: greetingSituation.suggestedScript}"
+
+    if (settings.voiceRecognitionEnabled) {
+      listenFollowUpJob?.cancel()
+      listenFollowUpJob = scope.launch {
+        val waitMs = if (greetingClip != null) {
+          ((greetingClip.durationSeconds).coerceIn(1, 5) * 1000L) + 350L
+        } else {
+          150L
+        }
+        delay(waitMs)
+        beginListeningTurn(scope, episodeId)
       }
-      val greetingClip = playHumanSituation(greetingSituation, episodeId)
+    } else {
       val notifyState = hostBridge.dispatchEpisodeNotification(
         origin = NotificationOrigin.RECEPCION,
         priority = NotificationPriority.ALTA,
@@ -133,15 +160,12 @@ class ReceptionStateMachine(
         startInternalCallIfOnline = false
       )
       persistEpisode(
-        detectedEp.copy(
+        greetingEp.copy(
           state = ReceptionEpisodeState.WAITING_FOR_RESIDENT,
-          playedSituation = greetingSituation,
-          playedClipTitle = greetingClip?.title ?: missingLabel(greetingSituation),
           residentNotifyState = notifyState,
           updatedAtMillis = System.currentTimeMillis()
         )
       )
-      _lastResponseConfirmation.value = "Voz detectada → ${greetingClip?.title ?: greetingSituation.suggestedScript}"
     }
   }
 

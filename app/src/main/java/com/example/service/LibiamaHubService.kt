@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.example.LibiamaApplication
+import com.example.data.model.DeviceRole
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,18 +22,23 @@ class LibiamaHubService : Service() {
     const val ACTION_START = "com.example.action.START_HUB"
     const val ACTION_STOP = "com.example.action.STOP_HUB"
 
-    fun start(context: Context) {
+    fun start(context: Context): Boolean {
       val intent = Intent(context, LibiamaHubService::class.java).apply { action = ACTION_START }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
+        true
+      } catch (_: Exception) {
+        false
       }
     }
 
     fun stop(context: Context) {
       val intent = Intent(context, LibiamaHubService::class.java).apply { action = ACTION_STOP }
-      context.startService(intent)
+      runCatching { context.startService(intent) }
     }
   }
 
@@ -41,6 +47,7 @@ class LibiamaHubService : Service() {
   override fun onCreate() {
     super.onCreate()
     NotificationHelper.createChannels(this)
+    LibiamaTelecomBridge.ensurePhoneAccountRegistered(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -48,7 +55,8 @@ class LibiamaHubService : Service() {
     val coordinator = app.coordinator
 
     if (intent?.action == ACTION_STOP) {
-      coordinator.knockMonitor.stop()
+      coordinator.captureCoordinator.stopMonitoring()
+      coordinator.asrEngine.stopListening()
       coordinator.setHubServiceState(false)
       stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
@@ -57,7 +65,7 @@ class LibiamaHubService : Service() {
 
     val notification = NotificationHelper.buildHubServiceNotification(
       this,
-      "Recepción local, red LAN/Bluetooth y llamadas internas activas"
+      "Recepción automática, red LAN/Bluetooth y llamadas internas activas"
     )
 
     val started = startForegroundCompat(notification)
@@ -71,17 +79,20 @@ class LibiamaHubService : Service() {
     serviceScope.launch {
       val settings = coordinator.prefs.getOnce()
       val token = coordinator.prefs.ensureAuthToken()
-      if (settings.knockMonitoringEnabled && coordinator.knockMonitor.hasRecordPermission()) {
-        coordinator.knockMonitor.start(serviceScope)
+      coordinator.knockMonitor.updateSensitivity(settings.knockSensitivity)
+      coordinator.knockMonitor.updateCooldownSeconds(settings.knockCooldownSeconds)
+      if (settings.knockMonitoringEnabled && coordinator.captureCoordinator.hasRecordPermission()) {
+        coordinator.captureCoordinator.startMonitoring(serviceScope)
       }
       coordinator.wifiMesh.startMesh(
         scope = serviceScope,
         nodeName = settings.nodeName,
-        isHub = settings.deviceRole.name == "HUB_J4",
+        isHub = settings.deviceRole == DeviceRole.HUB_J4,
         preferredPort = settings.localPort,
         homeToken = token,
         udpPort = settings.udpAudioPort,
-        ramMb = coordinator.capabilities.totalRamMb
+        ramMb = coordinator.capabilities.totalRamMb,
+        supportsVosk = DeviceCapabilityProfiler.isVoskModelValidOnDisk(this@LibiamaHubService)
       )
     }
 
@@ -127,6 +138,7 @@ class LibiamaHubService : Service() {
 
   override fun onDestroy() {
     val app = applicationContext as? LibiamaApplication
+    app?.coordinator?.captureCoordinator?.stopMonitoring()
     app?.coordinator?.setHubServiceState(false)
     serviceScope.cancel()
     super.onDestroy()

@@ -17,6 +17,10 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
 
+    <!-- Self-managed Telecom & Full-screen Internal Call Notification -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
     <!-- Local Wi-Fi Mesh / NSD Discovery (Zero-Internet LAN communication) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -65,11 +69,29 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".service.IncomingCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.MyApplication" />
+
         <service
             android:name=".service.LibiamaHubService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone|connectedDevice" />
+
+        <service
+            android:name=".service.LibiamaConnectionService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".service.SmsBroadcastReceiver"
@@ -80,6 +102,11 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".service.NotificationActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <receiver
             android:name=".service.BootCompletedReceiver"

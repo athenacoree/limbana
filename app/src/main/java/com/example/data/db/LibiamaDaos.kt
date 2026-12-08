@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.data.model.AudioSituation
+import com.example.data.model.DeliveryState
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -70,8 +71,8 @@ interface AudioClipDao {
   @Query("SELECT * FROM audio_clips WHERE situation = :situation ORDER BY priorityOrder ASC, createdAtMillis DESC")
   suspend fun getBySituation(situation: AudioSituation): List<AudioClipEntity>
 
-  @Query("SELECT * FROM audio_clips WHERE isFallback = 1 LIMIT 1")
-  suspend fun getFallbackOnce(): AudioClipEntity?
+  @Query("SELECT * FROM audio_clips WHERE isFallback = 1 AND isHumanRecording = 1 LIMIT 1")
+  suspend fun getHumanFallbackOnce(): AudioClipEntity?
 
   @Query("SELECT * FROM audio_clips ORDER BY createdAtMillis DESC")
   suspend fun getAllOnce(): List<AudioClipEntity>
@@ -127,25 +128,31 @@ interface ConnectedDeviceDao {
 
 @Dao
 interface PendingDeviceMessageDao {
-  @Query("SELECT * FROM pending_device_messages WHERE delivered = 0 ORDER BY createdAtMillis ASC")
+  @Query("SELECT * FROM pending_device_messages WHERE delivered = 0 AND deliveryState != 'CADUCADO' ORDER BY createdAtMillis ASC")
   fun observePending(): Flow<List<PendingDeviceMessageEntity>>
 
-  @Query("SELECT * FROM pending_device_messages WHERE delivered = 0 ORDER BY createdAtMillis ASC")
+  @Query("SELECT * FROM pending_device_messages WHERE delivered = 0 AND deliveryState != 'CADUCADO' ORDER BY createdAtMillis ASC")
   suspend fun getPendingOnce(): List<PendingDeviceMessageEntity>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(msg: PendingDeviceMessageEntity): Long
 
-  @Query("UPDATE pending_device_messages SET delivered = 1 WHERE id = :id")
-  suspend fun markDelivered(id: Long)
+  @Update
+  suspend fun update(msg: PendingDeviceMessageEntity)
 
-  @Query("DELETE FROM pending_device_messages WHERE delivered = 1")
-  suspend fun purgeDelivered()
+  @Query("UPDATE pending_device_messages SET delivered = 1, deliveryState = :state WHERE id = :id")
+  suspend fun markDelivered(id: Long, state: DeliveryState = DeliveryState.RECIBIDO_DISPOSITIVO)
+
+  @Query("UPDATE pending_device_messages SET deliveryState = 'CADUCADO' WHERE delivered = 0 AND expiresAtMillis < :nowMillis")
+  suspend fun expireOldMessages(nowMillis: Long)
+
+  @Query("DELETE FROM pending_device_messages WHERE delivered = 1 OR deliveryState = 'CADUCADO'")
+  suspend fun purgeFinished()
 }
 
 @Dao
 interface CallRecordDao {
-  @Query("SELECT * FROM call_records ORDER BY timestampMillis DESC LIMIT 60")
+  @Query("SELECT * FROM call_records ORDER BY timestampMillis DESC LIMIT 80")
   fun observeRecent(): Flow<List<CallRecordEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -162,6 +169,9 @@ interface VisitorMessageDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(msg: VisitorMessageEntity): Long
+
+  @Update
+  suspend fun update(msg: VisitorMessageEntity)
 
   @Query("UPDATE visitor_messages SET isRead = 1 WHERE id = :id")
   suspend fun markRead(id: Long)
@@ -211,12 +221,69 @@ interface AutomationRuleDao {
 
 @Dao
 interface EventLogDao {
-  @Query("SELECT * FROM event_logs ORDER BY timestampMillis DESC LIMIT 200")
+  @Query("SELECT * FROM event_logs ORDER BY timestampMillis DESC LIMIT 250")
   fun observeRecent(): Flow<List<EventLogEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insert(log: EventLogEntity): Long
 
   @Query("DELETE FROM event_logs")
+  suspend fun clearAll()
+}
+
+@Dao
+interface VisitEpisodeDao {
+  @Query("SELECT * FROM visit_episodes ORDER BY startedAtMillis DESC LIMIT 60")
+  fun observeRecent(): Flow<List<VisitEpisodeEntity>>
+
+  @Query("SELECT * FROM visit_episodes WHERE episodeId = :episodeId LIMIT 1")
+  suspend fun getById(episodeId: String): VisitEpisodeEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(episode: VisitEpisodeEntity)
+
+  @Query("UPDATE visit_episodes SET state = 'VISIT_COMPLETED' WHERE state NOT IN ('VISIT_COMPLETED', 'CANCELLED', 'NEEDS_ATTENTION')")
+  suspend fun closeOrphanedEpisodes()
+}
+
+@Dao
+interface ConversationTurnDao {
+  @Query("SELECT * FROM conversation_turns WHERE episodeId = :episodeId ORDER BY timestampMillis ASC")
+  fun observeForEpisode(episodeId: String): Flow<List<ConversationTurnEntity>>
+
+  @Query("SELECT * FROM conversation_turns WHERE episodeId = :episodeId ORDER BY timestampMillis ASC")
+  suspend fun getForEpisodeOnce(episodeId: String): List<ConversationTurnEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(turn: ConversationTurnEntity): Long
+}
+
+@Dao
+interface InternalNotificationDao {
+  @Query("SELECT * FROM internal_notifications ORDER BY createdAtMillis DESC LIMIT 150")
+  fun observeAll(): Flow<List<InternalNotificationEntity>>
+
+  @Query("SELECT * FROM internal_notifications WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): InternalNotificationEntity?
+
+  @Query("SELECT * FROM internal_notifications WHERE eventUuid = :uuid LIMIT 1")
+  suspend fun getByUuid(uuid: String): InternalNotificationEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(item: InternalNotificationEntity): Long
+
+  @Update
+  suspend fun update(item: InternalNotificationEntity)
+
+  @Query("UPDATE internal_notifications SET isRead = 1, deliveryState = CASE WHEN deliveryState = 'CREADO' OR deliveryState = 'MOSTRADO_ANDROID' OR deliveryState = 'ENVIADO_LAN' OR deliveryState = 'RECIBIDO_DISPOSITIVO' THEN 'LEIDO' ELSE deliveryState END WHERE id = :id")
+  suspend fun markRead(id: Long)
+
+  @Query("UPDATE internal_notifications SET isRead = 1, isHandled = 1, deliveryState = 'ATENDIDO' WHERE id = :id")
+  suspend fun markHandled(id: Long)
+
+  @Query("UPDATE internal_notifications SET deliveryState = :state WHERE eventUuid = :uuid")
+  suspend fun updateDeliveryByUuid(uuid: String, state: DeliveryState)
+
+  @Query("DELETE FROM internal_notifications")
   suspend fun clearAll()
 }

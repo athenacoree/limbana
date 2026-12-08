@@ -4,10 +4,12 @@ import android.app.Application
 import com.example.data.db.LibiamaDatabase
 import com.example.data.preferences.HubPreferencesRepository
 import com.example.data.repository.LibiamaRepository
+import com.example.service.AudioCaptureCoordinator
 import com.example.service.AudioKnockMonitor
 import com.example.service.AudioLibraryEngine
 import com.example.service.BluetoothHubManager
 import com.example.service.DeviceCapabilityProfiler
+import com.example.service.EmbeddedVoskAsrEngine
 import com.example.service.LibiamaCallManager
 import com.example.service.LibiamaHubCoordinator
 import com.example.service.LocalCallAudioStreamer
@@ -31,14 +33,21 @@ class LibiamaApplication : Application() {
     val audioEngine = AudioLibraryEngine(this)
     val wifiMesh = LocalWifiMeshManager(this, security)
     val telephony = TelephonySmsController(this)
+    val knockMonitor = AudioKnockMonitor()
+    val captureCoordinator = AudioCaptureCoordinator(this, knockMonitor)
+    val asrEngine = EmbeddedVoskAsrEngine(this, captureCoordinator)
+    val voiceEngine = VoicePhraseEngine(asrEngine)
+    val speakerEngine = SpeakerProfileEngine(captureCoordinator)
     val audioStreamer = LocalCallAudioStreamer(this)
     val callManager = LibiamaCallManager(
       context = this,
       repository = repository,
+      prefs = prefs,
       wifiMesh = wifiMesh,
       audioEngine = audioEngine,
       audioStreamer = audioStreamer,
-      telephony = telephony
+      telephony = telephony,
+      captureCoordinator = captureCoordinator
     )
 
     coordinator = LibiamaHubCoordinator(
@@ -47,9 +56,11 @@ class LibiamaApplication : Application() {
       prefs = prefs,
       capabilities = capabilities,
       security = security,
-      knockMonitor = AudioKnockMonitor(this),
-      voiceEngine = VoicePhraseEngine(this),
-      speakerEngine = SpeakerProfileEngine(this),
+      knockMonitor = knockMonitor,
+      captureCoordinator = captureCoordinator,
+      asrEngine = asrEngine,
+      voiceEngine = voiceEngine,
+      speakerEngine = speakerEngine,
       audioEngine = audioEngine,
       wifiMesh = wifiMesh,
       bluetoothManager = BluetoothHubManager(this),
@@ -57,5 +68,12 @@ class LibiamaApplication : Application() {
       callManager = callManager
     )
     coordinator.initialize()
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (::coordinator.isInitialized) {
+      coordinator.onTrimMemory(level)
+    }
   }
 }

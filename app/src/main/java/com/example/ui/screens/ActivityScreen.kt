@@ -18,8 +18,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -42,8 +47,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ROUTE_COMMS
+import com.example.ROUTE_DEVICES
+import com.example.ROUTE_RECEPTION
 import com.example.data.model.EventCategory
 import com.example.data.model.EventSeverity
+import com.example.data.model.NotificationOrigin
+import com.example.data.model.NotificationPriority
 import com.example.ui.LibiamaViewModel
 import com.example.ui.components.ContextMenuAction
 import com.example.ui.components.ExpandableGelCard
@@ -57,8 +67,12 @@ import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ActivityScreen(viewModel: LibiamaViewModel) {
+fun ActivityScreen(
+  viewModel: LibiamaViewModel,
+  onNavigate: (String) -> Unit = {}
+) {
   val ext = LocalLibiamaColors.current
+  val internalNotifications by viewModel.internalNotifications.collectAsStateWithLifecycle()
   val eventLogs by viewModel.eventLogs.collectAsStateWithLifecycle()
   val reminders by viewModel.reminders.collectAsStateWithLifecycle()
   val audioClips by viewModel.audioClips.collectAsStateWithLifecycle()
@@ -84,6 +98,7 @@ fun ActivityScreen(viewModel: LibiamaViewModel) {
     }
   }
 
+  val unreadTrayCount = remember(internalNotifications) { internalNotifications.count { !it.isRead } }
   val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()) }
 
   LazyColumn(
@@ -91,7 +106,127 @@ fun ActivityScreen(viewModel: LibiamaViewModel) {
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
-    // Scheduled Reminders Expandable Card
+    // 1. Persistent Internal Notification Tray (Survives Android permission denials & muted channels)
+    item {
+      GelPanel(accentColor = if (unreadTrayCount > 0) MaterialTheme.colorScheme.primary else null) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Rounded.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+              Text("Bandeja Interna Persistente", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              Text(
+                "$unreadTrayCount sin leer • Conserva avisos aunque Android bloquee notificaciones",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+          if (internalNotifications.isNotEmpty()) {
+            ThreeDotActionMenu(
+              actions = listOf(
+                ContextMenuAction("Vaciar bandeja interna", Icons.Rounded.Delete) {
+                  viewModel.clearInternalNotifications()
+                }
+              )
+            )
+          }
+        }
+
+        if (internalNotifications.isEmpty()) {
+          Spacer(modifier = Modifier.height(8.dp))
+          Text(
+            "No hay avisos en la bandeja interna.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        } else {
+          Spacer(modifier = Modifier.height(10.dp))
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            internalNotifications.take(12).forEach { item ->
+              val prioColor = when (item.priority) {
+                NotificationPriority.URGENTE -> ext.recordAccent
+                NotificationPriority.ALTA -> ext.warningAccent
+                NotificationPriority.NORMAL -> MaterialTheme.colorScheme.primary
+                NotificationPriority.BAJA -> MaterialTheme.colorScheme.secondary
+              }
+              GelPanel(
+                accentColor = if (!item.isRead) prioColor else null,
+                contentPadding = PaddingValues(12.dp)
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusPill(label = item.origin.label, color = prioColor)
+                    StatusPill(label = item.deliveryState.label, color = MaterialTheme.colorScheme.secondary)
+                    if (item.androidBlockedOrMuted) {
+                      StatusPill(label = "Solo app", color = ext.warningAccent)
+                    }
+                  }
+                  Text(timeFmt.format(Date(item.createdAtMillis)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(item.sensitiveBody.ifBlank { item.body }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  val targetRoute = when (item.origin) {
+                    NotificationOrigin.RECEPCION -> ROUTE_RECEPTION
+                    NotificationOrigin.LLAMADA -> ROUTE_COMMS
+                    NotificationOrigin.WIFI, NotificationOrigin.BLUETOOTH -> ROUTE_DEVICES
+                    else -> null
+                  }
+                  if (targetRoute != null) {
+                    OutlinedButton(
+                      onClick = {
+                        viewModel.markInternalNotificationRead(item.id)
+                        onNavigate(targetRoute)
+                      },
+                      modifier = Modifier.height(38.dp)
+                    ) {
+                      Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Abrir")
+                    }
+                  }
+                  if (!item.isRead) {
+                    OutlinedButton(
+                      onClick = { viewModel.markInternalNotificationRead(item.id) },
+                      modifier = Modifier.height(38.dp)
+                    ) {
+                      Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Leído")
+                    }
+                  }
+                  if (!item.isHandled) {
+                    Button(
+                      onClick = { viewModel.markInternalNotificationHandled(item.id) },
+                      modifier = Modifier.height(38.dp)
+                    ) {
+                      Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Atendido")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Scheduled Reminders Expandable Card
     item {
       ExpandableGelCard(
         title = "Recordatorios Programados",
@@ -136,34 +271,13 @@ fun ActivityScreen(viewModel: LibiamaViewModel) {
       }
     }
 
-    // Event Log Search & Filters
+    // 3. Collapsible Filters + Unified Event Log
     item {
-      GelPanel {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Historial de Acontecimientos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-          }
-          ThreeDotActionMenu(
-            actions = listOf(
-              ContextMenuAction("Limpiar filtros", Icons.Rounded.History) {
-                selectedCategory = null
-                selectedSeverity = null
-                searchQuery = ""
-              },
-              ContextMenuAction("Vaciar todo el historial", Icons.Rounded.Delete) {
-                viewModel.clearAllLogs()
-              }
-            )
-          )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
+      ExpandableGelCard(
+        title = "Filtros del Historial (${filteredLogs.size})",
+        subtitle = if (selectedCategory == null && selectedSeverity == null && searchQuery.isBlank()) "Todos los acontecimientos" else "Filtro activo",
+        icon = Icons.Rounded.History
+      ) {
         OutlinedTextField(
           value = searchQuery,
           onValueChange = { searchQuery = it },
@@ -203,13 +317,33 @@ fun ActivityScreen(viewModel: LibiamaViewModel) {
             )
           }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = {
+              selectedCategory = null
+              selectedSeverity = null
+              searchQuery = ""
+            },
+            modifier = Modifier.weight(1f)
+          ) { Text("Limpiar filtros") }
+          OutlinedButton(
+            onClick = { viewModel.clearAllLogs() },
+            modifier = Modifier.weight(1f)
+          ) { Text("Vaciar historial") }
+        }
       }
     }
 
     if (filteredLogs.isEmpty()) {
       item {
         GelPanel {
-          Text("No hay acontecimientos registrados para los filtros seleccionados.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("No hay acontecimientos registrados para los filtros seleccionados.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
         }
       }
     } else {
@@ -252,9 +386,9 @@ fun ActivityScreen(viewModel: LibiamaViewModel) {
             OutlinedTextField(value = remHour, onValueChange = { remHour = it }, label = { Text("Hora (0-23)") }, modifier = Modifier.weight(1f), singleLine = true)
             OutlinedTextField(value = remMin, onValueChange = { remMin = it }, label = { Text("Min (0-59)") }, modifier = Modifier.weight(1f), singleLine = true)
           }
-          Text("Audio opcional al sonar:", style = MaterialTheme.typography.labelMedium)
+          Text("Audio humano opcional al sonar:", style = MaterialTheme.typography.labelMedium)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            audioClips.take(4).forEach { clip ->
+            audioClips.filter { it.isHumanRecording }.take(4).forEach { clip ->
               FilterChip(
                 selected = remClipId == clip.id,
                 onClick = { remClipId = if (remClipId == clip.id) null else clip.id },

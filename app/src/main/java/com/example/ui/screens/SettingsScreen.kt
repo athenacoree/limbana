@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -20,24 +23,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AudioOutputRoute
 import com.example.data.model.DeviceRole
-import com.example.data.model.SmsActionType
 import com.example.data.model.ThemeMode
 import com.example.ui.LibiamaViewModel
 import com.example.ui.components.ExpandableGelCard
@@ -66,25 +71,23 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
   val context = LocalContext.current
   val ext = LocalLibiamaColors.current
   val settings by viewModel.settings.collectAsStateWithLifecycle()
-  val smsRules by viewModel.smsRules.collectAsStateWithLifecycle()
-  val clips by viewModel.audioClips.collectAsStateWithLifecycle()
+  val caps by viewModel.liveCapabilities.collectAsStateWithLifecycle()
+  val channelHealth by viewModel.channelHealth.collectAsStateWithLifecycle()
+  val isModelLoadedInRam by viewModel.isModelLoadedInRam.collectAsStateWithLifecycle()
+  val isImportingVosk by viewModel.isImportingVosk.collectAsStateWithLifecycle()
+  val asrMode by viewModel.asrEngineMode.collectAsStateWithLifecycle()
+  val voiceStatus by viewModel.voiceStatusNote.collectAsStateWithLifecycle()
+  val lastMatch by viewModel.lastPhraseMatch.collectAsStateWithLifecycle()
 
   var nodeNameDraft by remember(settings.nodeName) { mutableStateOf(settings.nodeName) }
   var tokenDraft by remember(settings.homeAuthToken) { mutableStateOf(settings.homeAuthToken) }
+  var phraseTestDraft by remember { mutableStateOf("") }
   var smsTestSender by remember { mutableStateOf("") }
   var smsTestBody by remember { mutableStateOf("") }
-  var showAddSmsRule by remember { mutableStateOf(false) }
-
-  var ruleCode by remember { mutableStateOf("ABRIR1") }
-  var ruleTitle by remember { mutableStateOf("") }
-  var ruleAction by remember { mutableStateOf(SmsActionType.PLAY_SITUATION_AUDIO) }
-  var rulePayload by remember { mutableStateOf("") }
-  var ruleClipId by remember { mutableStateOf<Long?>(null) }
-  var ruleRequireAuth by remember { mutableStateOf(true) }
 
   val permissionsList = remember {
     buildList {
-      add(Manifest.permission.RECORD_AUDIO to "Micrófono (golpes, notas de voz y llamadas)")
+      add(Manifest.permission.RECORD_AUDIO to "Micrófono (golpes, voz y llamadas)")
       add(Manifest.permission.SEND_SMS to "Enviar SMS (respaldo SIM)")
       add(Manifest.permission.RECEIVE_SMS to "Recibir SMS (códigos de comando)")
       add(Manifest.permission.CALL_PHONE to "Llamadas telefónicas SIM")
@@ -100,42 +103,28 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
 
   val permLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
-  ) { }
+  ) {
+    viewModel.refreshDiagnostics()
+  }
+
+  val voskZipLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) viewModel.importVoskModelZip(uri)
+  }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
-    // Theme & Visual Style
-    item {
-      GelPanel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Spacer(modifier = Modifier.width(8.dp))
-          Text("Apariencia y Tema", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          ThemeMode.entries.forEach { mode ->
-            FilterChip(
-              selected = settings.themeMode == mode,
-              onClick = { viewModel.setThemeMode(mode) },
-              label = { Text(mode.label) },
-              modifier = Modifier.testTag("theme_${mode.name.lowercase()}")
-            )
-          }
-        }
-      }
-    }
-
-    // Node Identity, Role & Home Security Token
+    // 1. Rol e Identidad del Equipo
     item {
       GelPanel(accentColor = MaterialTheme.colorScheme.primary) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
           Spacer(modifier = Modifier.width(8.dp))
-          Text("Identidad del Dispositivo y Seguridad", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          Text("1. Rol e Identidad del Equipo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(10.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -163,11 +152,58 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-inicio al encender el teléfono", style = MaterialTheme.typography.titleSmall)
+            Text("Reanuda el centro LIBIAMA automáticamente tras reiniciar", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(checked = settings.autoStartOnBoot, onCheckedChange = { viewModel.setAutoStartOnBoot(it) })
+        }
+      }
+    }
+
+    // 2. Apariencia
+    item {
+      GelPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("2. Apariencia y Gel Visual", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          ThemeMode.entries.forEach { mode ->
+            FilterChip(
+              selected = settings.themeMode == mode,
+              onClick = { viewModel.setThemeMode(mode) },
+              label = { Text(mode.label) },
+              modifier = Modifier.testTag("theme_${mode.name.lowercase()}")
+            )
+          }
+        }
+      }
+    }
+
+    // 3. Seguridad LAN y Token
+    item {
+      GelPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("3. Seguridad LAN y Cifrado UDP", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          "Toda llamada UDP usa AES-128-GCM con protección anti-repetición derivada del código secreto del hogar.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
           OutlinedTextField(
             value = tokenDraft,
             onValueChange = { tokenDraft = it },
-            label = { Text("Código secreto de autenticación LAN/SMS") },
+            label = { Text("Código secreto del hogar") },
             leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
             singleLine = true,
             modifier = Modifier.weight(1f)
@@ -176,90 +212,277 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
             Text("Aplicar")
           }
         }
+      }
+    }
+
+    // 4. Vosk Offline y Memoria Galaxy J4
+    item {
+      GelPanel {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("4. Voz Offline Vosk y Memoria J4", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          }
+          StatusPill(
+            label = if (caps.hasEmbeddedVoskModel) "Modelo en disco" else "Sin modelo ZIP",
+            color = if (caps.hasEmbeddedVoskModel) ext.onlineAccent else ext.warningAccent
+          )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          "RAM libre actual: ${caps.availableRamMb} MB (Mínimo seguro Vosk: 380 MB) • Motor: ${asrMode.label}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(voiceStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
 
         Spacer(modifier = Modifier.height(10.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Auto-inicio al encender el teléfono", style = MaterialTheme.typography.titleMedium)
-            Text("Reanuda el centro LIBIAMA automáticamente tras reiniciar", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { voskZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+            enabled = !isImportingVosk,
+            modifier = Modifier.weight(1f).height(48.dp).testTag("import_vosk_zip_btn")
+          ) {
+            Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (isImportingVosk) "Importando..." else "Importar Vosk ZIP")
           }
-          Switch(checked = settings.autoStartOnBoot, onCheckedChange = { viewModel.setAutoStartOnBoot(it) })
+          OutlinedButton(
+            onClick = { viewModel.unloadVoskModelNow() },
+            enabled = isModelLoadedInRam,
+            modifier = Modifier.weight(1f).height(48.dp).testTag("unload_vosk_ram_btn")
+          ) {
+            Text("Liberar RAM")
+          }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Optimización RAM / Batería (J4 / Redmi A2)", style = MaterialTheme.typography.titleMedium)
-            Text("Reduce uso de memoria y efectos pesados en equipos de entrada", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Respaldo en Modo Ligero", style = MaterialTheme.typography.titleSmall)
+            Text("Activa escucha por botones/energía si no hay RAM o modelo Vosk", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(checked = settings.lightweightAsrFallbackEnabled, onCheckedChange = { viewModel.setLightweightAsrFallback(it) })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Optimización RAM / Batería (J4 / Redmi A2)", style = MaterialTheme.typography.titleSmall)
+            Text("Desactiva desenfoque pesado y acelera liberación de memoria", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           Switch(checked = settings.lowPowerOptimization, onCheckedChange = { viewModel.setLowPowerOptimization(it) })
         }
       }
     }
 
-    // SMS Command Rules & Protection
+    // 5. Audio, MFCC Experimental y Privacidad en Pantalla Bloqueada
     item {
-      ExpandableGelCard(
-        title = "Comandos por SMS y Protección",
-        subtitle = "${smsRules.count { it.isEnabled }} regla(s) activa(s) • Verificación ${if (settings.smsRequireToken) "estricta" else "abierta"}",
-        icon = Icons.Rounded.Sms
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
+      GelPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("5. Audio, MFCC y Privacidad", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text("Ruta de salida de audio:", style = MaterialTheme.typography.labelMedium)
+        Spacer(modifier = Modifier.height(4.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          AudioOutputRoute.entries.forEach { route ->
+            FilterChip(
+              selected = settings.audioOutputRoute == route,
+              onClick = { viewModel.setAudioOutputRoute(route) },
+              label = { Text(route.label) }
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Ocultar detalles en pantalla bloqueada", style = MaterialTheme.typography.titleSmall)
+            Text("Muestra solo aviso discreto hasta desbloquear", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(checked = settings.lockScreenPrivacyHideDetails, onCheckedChange = { viewModel.setLockScreenPrivacyHideDetails(it) })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Perfil acústico MFCC (Experimental)", style = MaterialTheme.typography.titleSmall)
+            Text("Orientativo y opcional; nunca reemplaza ni bloquea visitas", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+          Switch(checked = settings.experimentalSpeakerIdEnabled, onCheckedChange = { viewModel.setExperimentalSpeakerId(it) })
+        }
+      }
+    }
+
+    // 6. Códigos SMS
+    item {
+      GelPanel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Rounded.Sms, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("6. Comandos SMS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text("Interpretar SMS automáticamente", style = MaterialTheme.typography.bodyMedium)
           Switch(checked = settings.smsAutoParseEnabled, onCheckedChange = { viewModel.setSmsAutoParse(it) })
         }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text("Exigir código secreto en el SMS", style = MaterialTheme.typography.bodyMedium)
+          Switch(checked = settings.smsRequireToken, onCheckedChange = { viewModel.setSmsRequireToken(it) })
+        }
+      }
+    }
+
+    // 7. Permisos y 6 Canales de Notificación (Android 8-15)
+    item {
+      GelPanel {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Exigir código secreto en el SMS", style = MaterialTheme.typography.bodyMedium)
-          Switch(checked = settings.smsRequireToken, onCheckedChange = { viewModel.setSmsRequireToken(it) })
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("7. Permisos y 6 Canales Android", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          }
+          OutlinedButton(onClick = { viewModel.refreshDiagnostics() }, modifier = Modifier.height(36.dp)) {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar", modifier = Modifier.size(16.dp))
+          }
         }
-
         Spacer(modifier = Modifier.height(8.dp))
-        OutlinedButton(
-          onClick = { showAddSmsRule = true },
-          modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) {
-          Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("Agregar Código SMS")
+        permissionsList.forEach { (perm, desc) ->
+          val granted = ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(desc, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            StatusPill(label = if (granted) "Concedido" else "Pendiente", color = if (granted) ext.onlineAccent else ext.warningAccent)
+          }
         }
 
-        if (smsRules.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(8.dp))
-          smsRules.forEach { rule ->
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+          Spacer(modifier = Modifier.height(6.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text("Pantalla completa en llamadas (Android 14+)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            StatusPill(
+              label = if (caps.canUseFullScreenCalls) "Permitida" else "Notif. CallStyle",
+              color = if (caps.canUseFullScreenCalls) ext.onlineAccent else ext.warningAccent
+            )
+          }
+          if (!caps.canUseFullScreenCalls) {
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(
+              onClick = {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                  data = Uri.parse("package:${context.packageName}")
+                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(intent) }
+              },
+              modifier = Modifier.fillMaxWidth()
             ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("${rule.code} • ${rule.title}", style = MaterialTheme.typography.labelLarge)
-                Text(rule.actionType.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              }
-              Switch(checked = rule.isEnabled, onCheckedChange = { viewModel.toggleSmsRule(rule, it) })
-              IconButton(onClick = { viewModel.deleteSmsRule(rule.id) }) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Eliminar regla SMS")
-              }
+              Text("Autorizar pantalla completa en ajustes de Android")
             }
           }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Text("Evaluador local de comandos SMS:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Text("Salud de los 6 canales:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Spacer(modifier = Modifier.height(4.dp))
+        channelHealth.forEach { ch ->
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+              Spacer(Modifier.width(6.dp))
+              Text(ch.label, style = MaterialTheme.typography.bodySmall)
+            }
+            StatusPill(
+              label = if (ch.enabledInSystem) "Activo" else "Silenciado",
+              color = if (ch.enabledInSystem) ext.onlineAccent else ext.warningAccent
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+          onClick = { permLauncher.launch(permissionsList.map { it.first }.toTypedArray()) },
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("request_all_perms_btn")
+        ) {
+          Text("Solicitar Permisos Pendientes")
+        }
+      }
+    }
+
+    // 8. Diagnóstico y Pruebas (Isolated from main home/reception operation)
+    item {
+      ExpandableGelCard(
+        title = "8. Diagnóstico y Pruebas",
+        subtitle = "Pruebas manuales de NLU, SMS y diagnóstico técnico",
+        icon = Icons.Rounded.BugReport
+      ) {
+        Text(
+          "Equipo: ${caps.manufacturer} ${caps.model} • Android ${caps.androidVersion} (SDK ${caps.sdkInt})",
+          style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+          "RAM total ${caps.totalRamMb} MB • Libre ${caps.availableRamMb} MB • SIM ${if (caps.isSimReady) "Lista" else "Sin SIM"} • Reconocimiento sistema ${if (caps.hasAndroid12OnDeviceSpeech) "On-device" else if (caps.hasSystemSpeechService) "Servicio" else "No"}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(Icons.Rounded.Psychology, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+          Spacer(Modifier.width(6.dp))
+          Text("Prueba manual del analizador NLU y flujo de visita:", style = MaterialTheme.typography.labelLarge)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          OutlinedTextField(
+            value = phraseTestDraft,
+            onValueChange = { phraseTestDraft = it },
+            label = { Text("Frase de visitante") },
+            placeholder = { Text("Ej: Buenas, busco a Carlos de parte de Luis") },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+          )
+          Button(
+            onClick = {
+              viewModel.processTextCommandDiagnostic(phraseTestDraft, triggerStateMachine = true)
+              phraseTestDraft = ""
+            },
+            enabled = phraseTestDraft.isNotBlank(),
+            modifier = Modifier.height(48.dp).testTag("diag_test_nlu_btn")
+          ) { Text("Probar") }
+        }
+        lastMatch?.let { m ->
+          Spacer(modifier = Modifier.height(6.dp))
+          val intentText = m.parsed?.intent?.label ?: m.detectedIntent
+          val confPct = ((m.parsed?.intentConfidence ?: 0f) * 100).toInt()
+          Text(
+            "Resultado: $intentText • Familiar: ${m.matchedResident?.name ?: "Ninguno"} • Confianza int. $confPct%",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+          )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("Prueba manual de código SMS:", style = MaterialTheme.typography.labelLarge)
         Spacer(modifier = Modifier.height(4.dp))
         OutlinedTextField(value = smsTestSender, onValueChange = { smsTestSender = it }, label = { Text("Número remitente") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Spacer(modifier = Modifier.height(6.dp))
@@ -271,95 +494,10 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
               smsTestBody = ""
             },
             enabled = smsTestBody.isNotBlank(),
-            modifier = Modifier.height(48.dp)
-          ) {
-            Text("Probar")
-          }
+            modifier = Modifier.height(48.dp).testTag("diag_test_sms_btn")
+          ) { Text("Probar") }
         }
       }
     }
-
-    // Runtime Permissions Dashboard
-    item {
-      GelPanel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Spacer(modifier = Modifier.width(8.dp))
-          Text("Permisos de Android", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        permissionsList.forEach { (perm, desc) ->
-          val granted = ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(desc, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            StatusPill(
-              label = if (granted) "Concedido" else "Pendiente",
-              color = if (granted) ext.onlineAccent else ext.warningAccent
-            )
-          }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedButton(
-          onClick = { permLauncher.launch(permissionsList.map { it.first }.toTypedArray()) },
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("request_all_perms_btn")
-        ) {
-          Text("Solicitar Permisos Pendientes")
-        }
-      }
-    }
-  }
-
-  if (showAddSmsRule) {
-    AlertDialog(
-      onDismissRequest = { showAddSmsRule = false },
-      title = { Text("Nuevo Código SMS") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(value = ruleCode, onValueChange = { ruleCode = it }, label = { Text("Código clave (ej: AVISO1)") }, singleLine = true)
-          OutlinedTextField(value = ruleTitle, onValueChange = { ruleTitle = it }, label = { Text("Nombre de la acción") }, singleLine = true)
-          OutlinedTextField(value = rulePayload, onValueChange = { rulePayload = it }, label = { Text("Mensaje o detalle") }, singleLine = true)
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SmsActionType.entries.forEach { act ->
-              FilterChip(selected = ruleAction == act, onClick = { ruleAction = act }, label = { Text(act.label) })
-            }
-          }
-          if (ruleAction == SmsActionType.PLAY_SITUATION_AUDIO && clips.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              clips.take(4).forEach { clip ->
-                FilterChip(
-                  selected = ruleClipId == clip.id,
-                  onClick = { ruleClipId = clip.id },
-                  label = { Text(clip.title) }
-                )
-              }
-            }
-          }
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Solo remitentes autorizados", style = MaterialTheme.typography.bodySmall)
-            Switch(checked = ruleRequireAuth, onCheckedChange = { ruleRequireAuth = it })
-          }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            viewModel.saveSmsRule(ruleCode, ruleTitle, ruleAction, rulePayload, ruleClipId, ruleRequireAuth)
-            ruleTitle = ""
-            rulePayload = ""
-            showAddSmsRule = false
-          },
-          enabled = ruleCode.isNotBlank() && ruleTitle.isNotBlank()
-        ) {
-          Text("Guardar")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showAddSmsRule = false }) { Text("Cancelar") }
-      }
-    )
   }
 }

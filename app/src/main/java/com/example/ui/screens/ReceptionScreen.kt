@@ -22,28 +22,30 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Doorbell
-import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,8 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ROUTE_AUDIOS
 import com.example.data.model.AudioSituation
-import com.example.data.model.AvailabilityStatus
+import com.example.data.model.ReceptionEpisodeState
 import com.example.ui.LibiamaViewModel
 import com.example.ui.components.ContextMenuAction
 import com.example.ui.components.ExpandableGelCard
@@ -77,42 +80,53 @@ import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReceptionScreen(viewModel: LibiamaViewModel) {
+fun ReceptionScreen(
+  viewModel: LibiamaViewModel,
+  onNavigate: (String) -> Unit,
+  onRequestPermissions: () -> Unit = {},
+  onOpenAppSettings: () -> Unit = {}
+) {
   val context = LocalContext.current
   val ext = LocalLibiamaColors.current
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val isMonitoring by viewModel.isKnockMonitoring.collectAsStateWithLifecycle()
+  val isVadActive by viewModel.isVadActive.collectAsStateWithLifecycle()
   val waveform by viewModel.waveformBars.collectAsStateWithLifecycle()
   val knockError by viewModel.knockError.collectAsStateWithLifecycle()
+
+  val currentEpisode by viewModel.currentEpisode.collectAsStateWithLifecycle()
+  val episodeTurns by viewModel.activeEpisodeTurns.collectAsStateWithLifecycle()
+  val awaitingConsentId by viewModel.awaitingAudioConsentEpisodeId.collectAsStateWithLifecycle()
+  val missingHumanSit by viewModel.missingHumanSituation.collectAsStateWithLifecycle()
+  val lastResponseConfirmation by viewModel.lastResponseConfirmation.collectAsStateWithLifecycle()
+
+  val hasMicPermission by viewModel.hasMicPermission.collectAsStateWithLifecycle()
   val isVoiceListening by viewModel.isVoiceListening.collectAsStateWithLifecycle()
+  val listenTotalSeconds by viewModel.listenTotalSeconds.collectAsStateWithLifecycle()
+  val listenRemainingSeconds by viewModel.listenRemainingSeconds.collectAsStateWithLifecycle()
+  val voiceDetectedInWindow by viewModel.voiceEnergyDetectedInWindow.collectAsStateWithLifecycle()
   val voiceStatus by viewModel.voiceStatusNote.collectAsStateWithLifecycle()
-  val lastMatch by viewModel.lastPhraseMatch.collectAsStateWithLifecycle()
-  val lastSpeaker by viewModel.lastSpeakerMatch.collectAsStateWithLifecycle()
-  val isEnrollingVoice by viewModel.isEnrollingVoice.collectAsStateWithLifecycle()
-  val phrases by viewModel.phraseTriggers.collectAsStateWithLifecycle()
+  val asrMode by viewModel.asrEngineMode.collectAsStateWithLifecycle()
+  val partialText by viewModel.partialTranscript.collectAsStateWithLifecycle()
   val residents by viewModel.residents.collectAsStateWithLifecycle()
   val messages by viewModel.visitorMessages.collectAsStateWithLifecycle()
   val isRecording by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
 
-  var visitorName by remember { mutableStateOf("") }
-  var selectedResidentId by remember { mutableStateOf<Long?>(null) }
-  var reasonText by remember { mutableStateOf("") }
-  var commandInput by remember { mutableStateOf("") }
+  var showManualEntryDialog by remember { mutableStateOf(false) }
   var consentChecked by remember { mutableStateOf(false) }
   var recordedAudioPath by remember { mutableStateOf<String?>(null) }
   var recordedDuration by remember { mutableIntStateOf(0) }
-  var showAddPhraseDialog by remember { mutableStateOf(false) }
   var pendingMicAction by remember { mutableStateOf<String?>(null) }
 
   val micLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission()
   ) { granted ->
+    viewModel.onPermissionsUpdated(allowForegroundServiceStart = true)
     if (granted) {
       when (pendingMicAction) {
         "knock" -> viewModel.toggleKnockMonitoring(true)
-        "voice" -> viewModel.startVoiceRecognitionCapture()
-        "speaker" -> viewModel.verifySpeakerSample()
-        "visitor_rec" -> viewModel.startAudioRecording("visitor")
+        "voice" -> viewModel.startManualListeningForEpisode()
+        "consent_rec" -> viewModel.startAudioRecording("visitor_consent")
       }
     }
     pendingMicAction = null
@@ -127,7 +141,6 @@ fun ReceptionScreen(viewModel: LibiamaViewModel) {
     }
   }
 
-  val selectedResident = residents.firstOrNull { it.id == selectedResidentId } ?: residents.firstOrNull()
   val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
   LazyColumn(
@@ -135,9 +148,38 @@ fun ReceptionScreen(viewModel: LibiamaViewModel) {
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
-    // Acoustic Knock & Sound Reception Monitor
+    if (!hasMicPermission) {
+      item {
+        GelPanel(accentColor = ext.warningAccent) {
+          Text("Permiso de micrófono requerido", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            "Para que LIBIAMA escuche automáticamente tu voz y los golpes de puerta, concede el permiso de micrófono.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(modifier = Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onRequestPermissions, modifier = Modifier.weight(1f).height(46.dp)) {
+              Text("Conceder ahora")
+            }
+            OutlinedButton(onClick = onOpenAppSettings, modifier = Modifier.height(46.dp)) {
+              Text("Ajustes")
+            }
+          }
+        }
+      }
+    }
+
+    // 1. Acoustic Knock & VAD Reception Monitor
     item {
-      GelPanel {
+      GelPanel(
+        accentColor = when {
+          isVoiceListening -> MaterialTheme.colorScheme.primary
+          isVadActive -> ext.onlineAccent
+          else -> null
+        }
+      ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -147,9 +189,13 @@ fun ReceptionScreen(viewModel: LibiamaViewModel) {
             Icon(Icons.Rounded.Hearing, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.width(8.dp))
             Column {
-              Text("Recepción Acústica", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+              Text("Recepción Automática", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
               Text(
-                if (isMonitoring) "Micrófono escuchando golpes o llamados" else "Micrófono en reposo visible",
+                when {
+                  isVoiceListening -> "Escuchando petición (${listenRemainingSeconds}s restantes)"
+                  isMonitoring -> "Escucha continua activa (habla o toca la puerta)"
+                  else -> "Micrófono en reposo"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -166,8 +212,17 @@ fun ReceptionScreen(viewModel: LibiamaViewModel) {
           )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-        LiveWaveformStrip(bars = waveform, isActive = isMonitoring)
+        Spacer(modifier = Modifier.height(10.dp))
+        LiveWaveformStrip(bars = waveform, isActive = isMonitoring || isVoiceListening)
+
+        if (isVoiceListening) {
+          Spacer(modifier = Modifier.height(8.dp))
+          val denom = listenTotalSeconds.coerceAtLeast(1).toFloat()
+          LinearProgressIndicator(
+            progress = { (listenRemainingSeconds / denom).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(6.dp)
+          )
+        }
 
         if (!knockError.isNullOrBlank()) {
           Spacer(modifier = Modifier.height(6.dp))
@@ -184,308 +239,339 @@ fun ReceptionScreen(viewModel: LibiamaViewModel) {
           onValueChange = { viewModel.setKnockSensitivity(it) },
           valueRange = 0.15f..1.0f
         )
-      }
-    }
 
-    // Separate Speech Recognition & Speaker Identification Card
-    item {
-      ExpandableGelCard(
-        title = "Reconocimiento de Voz y Hablante",
-        subtitle = voiceStatus,
-        icon = Icons.Rounded.RecordVoiceOver,
-        initiallyExpanded = true,
-        trailingBadge = {
-          ThreeDotActionMenu(
-            actions = listOf(
-              ContextMenuAction("Agregar frase clave", Icons.Rounded.Add) { showAddPhraseDialog = true }
-            )
-          )
-        }
-      ) {
-        Text(
-          "Palabras e intenciones se procesan por separado del perfil acústico del hablante (nunca como prueba única de identidad).",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          GelFloatingButton(
-            text = if (isVoiceListening) "Escuchando..." else "Reconocer Palabras",
-            icon = Icons.Rounded.Mic,
-            onClick = { runWithMic("voice") { viewModel.startVoiceRecognitionCapture() } },
-            modifier = Modifier.weight(1f),
-            testTag = "reception_voice_btn"
-          )
-          OutlinedButton(
-            onClick = { runWithMic("speaker") { viewModel.verifySpeakerSample() } },
-            enabled = !isEnrollingVoice,
-            modifier = Modifier.weight(1f).height(48.dp).testTag("verify_speaker_btn")
-          ) {
-            Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(if (isEnrollingVoice) "Analizando..." else "Evaluar Voz")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          StatusPill(label = "${asrMode.label} • $voiceStatus", color = MaterialTheme.colorScheme.secondary)
+          if (isVadActive || voiceDetectedInWindow) {
+            StatusPill(label = "¡Voz detectada!", color = ext.onlineAccent)
           }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-          OutlinedTextField(
-            value = commandInput,
-            onValueChange = { commandInput = it },
-            placeholder = { Text("Ej: Vengo a entregar un paquete") },
-            singleLine = true,
-            modifier = Modifier.weight(1f)
-          )
-          Button(
-            onClick = {
-              viewModel.processTextCommand(commandInput)
-              commandInput = ""
-            },
-            enabled = commandInput.isNotBlank(),
-            modifier = Modifier.height(48.dp)
-          ) { Text("Interpretar") }
-        }
-
-        lastMatch?.let { m ->
-          Spacer(modifier = Modifier.height(8.dp))
-          StatusPill(
-            label = "Intención: ${m.detectedIntent}" + (m.matchedResident?.let { " • ${it.name}" } ?: ""),
-            color = MaterialTheme.colorScheme.primary
-          )
-        }
-        lastSpeaker?.let { sp ->
+        if (partialText.isNotBlank()) {
           Spacer(modifier = Modifier.height(6.dp))
-          StatusPill(
-            label = sp.advisoryNote,
-            color = if (sp.isKnownSpeaker) ext.onlineAccent else ext.warningAccent
-          )
+          Text("Captando: \"$partialText\"", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
-
-        if (phrases.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(10.dp))
-          Text("Frases configuradas:", style = MaterialTheme.typography.labelLarge)
-          phrases.forEach { p ->
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("\"${p.phrase}\"", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text("${p.intentGroup} • ${p.situation.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              }
-              Switch(checked = p.isEnabled, onCheckedChange = { viewModel.togglePhraseTrigger(p, it) })
-              IconButton(onClick = { viewModel.deletePhraseTrigger(p.id) }) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Eliminar frase")
-              }
-            }
+        if (!lastResponseConfirmation.isNullOrBlank()) {
+          Spacer(modifier = Modifier.height(6.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ext.onlineAccent, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(lastResponseConfirmation!!, style = MaterialTheme.typography.labelLarge, color = ext.onlineAccent)
           }
         }
       }
     }
 
-    // Visitor Reception Desk (Privacy-preserving: no exact family location exposed!)
+    // Prompt if a spoken human audio was missing when an episode needed it (never substitutes tones/TTS)
+    missingHumanSit?.let { sit ->
+      item {
+        GelPanel(accentColor = ext.warningAccent) {
+          Text("Falta audio humano para: ${sit.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.warningAccent)
+          Spacer(modifier = Modifier.height(4.dp))
+          Text("Frase sugerida: \"${sit.suggestedScript}\"", style = MaterialTheme.typography.bodySmall)
+          Spacer(modifier = Modifier.height(8.dp))
+          OutlinedButton(onClick = { onNavigate(ROUTE_AUDIOS) }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Grabar ahora en Audios")
+          }
+        }
+      }
+    }
+
+    // 2. Live Auto-Updating VisitEpisode Card (Zero Manual Input Required)
     item {
       GelPanel(accentColor = MaterialTheme.colorScheme.primary) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Rounded.Doorbell, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-          Spacer(modifier = Modifier.width(8.dp))
-          Column {
-            Text("Atención al Visitante", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text("Solo muestra disponibilidad general, sin revelar ubicación exacta.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-        OutlinedTextField(
-          value = visitorName,
-          onValueChange = { visitorName = it },
-          label = { Text("Nombre del visitante") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("reception_visitor_name")
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-        if (residents.isEmpty()) {
-          Text("Registra personas en el módulo Personas para habilitar llamadas desde recepción.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            residents.forEach { res ->
-              val availableLabel = if (res.availability == AvailabilityStatus.DISPONIBLE) "Disponible" else "No disponible ahora"
-              FilterChip(
-                selected = selectedResident?.id == res.id,
-                onClick = { selectedResidentId = res.id },
-                label = { Text("${res.name.substringBefore(" ")} ($availableLabel)") }
-              )
-            }
-          }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        OutlinedTextField(
-          value = reasonText,
-          onValueChange = { reasonText = it },
-          label = { Text("Motivo de la visita o mensaje") },
-          modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Checkbox(checked = consentChecked, onCheckedChange = { consentChecked = it })
-          Text(
-            "Aviso de grabación: el visitante autoriza guardar mensaje de audio en el buzón local.",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(1f)
-          )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          GelFloatingButton(
-            text = "Llamada Interna",
-            icon = Icons.Rounded.Call,
-            enabled = selectedResident != null,
-            onClick = {
-              selectedResident?.let {
-                viewModel.startInternalCall(it, visitorName.ifBlank { "Visitante" }, reasonText.ifBlank { "En puerta principal" })
-              }
-            },
-            modifier = Modifier.weight(1f),
-            testTag = "reception_internal_call_btn"
-          )
-          OutlinedButton(
-            onClick = {
-              if (isRecording) {
-                val res = viewModel.stopRecordingForVisitor()
-                if (res != null) {
-                  recordedAudioPath = res.first
-                  recordedDuration = res.second
-                }
-              } else {
-                if (!consentChecked) {
-                  viewModel.submitVisitorMessage(visitorName, selectedResident?.name ?: "Hogar", reasonText, null, 0, false)
-                } else {
-                  runWithMic("visitor_rec") { viewModel.startAudioRecording("visitor") }
-                }
-              }
-            },
-            enabled = consentChecked || isRecording,
-            modifier = Modifier.weight(1f).height(48.dp)
-          ) {
-            Icon(if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(if (isRecording) "Detener" else "Grabar Voz")
-          }
-        }
-
-        if (recordedAudioPath != null) {
-          Spacer(modifier = Modifier.height(6.dp))
-          StatusPill(label = "Audio listo (${recordedDuration}s)", color = ext.onlineAccent)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(
-          onClick = {
-            viewModel.submitVisitorMessage(
-              visitorName = visitorName,
-              residentName = selectedResident?.name ?: "Hogar",
-              note = reasonText,
-              audioPath = recordedAudioPath,
-              durationSec = recordedDuration,
-              consentGiven = consentChecked
-            )
-            visitorName = ""
-            reasonText = ""
-            recordedAudioPath = null
-            recordedDuration = 0
-            consentChecked = false
-          },
-          modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) {
-          Text("Guardar en Buzón de Visitas")
-        }
-      }
-    }
-
-    // Visitor Mailbox List
-    item {
-      Text("Buzón de Visitas (${messages.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-    }
-
-    items(messages, key = { it.id }) { msg ->
-      GelPanel(contentPadding = PaddingValues(14.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(
-              imageVector = if (msg.isRead) Icons.Rounded.DoneAll else Icons.Rounded.MarkEmailUnread,
-              contentDescription = null,
-              tint = if (msg.isRead) ext.onlineAccent else MaterialTheme.colorScheme.primary
-            )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Doorbell, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.width(8.dp))
-            Column {
-              Text(msg.visitorName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-              Text("Para ${msg.requestedResidentName} • ${dateFmt.format(Date(msg.timestampMillis))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text("Episodio de Visita en Curso", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
           }
           ThreeDotActionMenu(
             actions = listOf(
-              ContextMenuAction("Marcar como leído", Icons.Rounded.DoneAll) { viewModel.markVisitorRead(msg.id) },
-              ContextMenuAction("Eliminar", Icons.Rounded.Delete) { viewModel.deleteVisitorMessage(msg.id) }
+              ContextMenuAction("Escuchar petición ahora", Icons.Rounded.RecordVoiceOver) {
+                runWithMic("voice") { viewModel.startManualListeningForEpisode() }
+              },
+              ContextMenuAction("Registrar recado manual", Icons.Rounded.Add) {
+                showManualEntryDialog = true
+              }
             )
           )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(msg.noteText, style = MaterialTheme.typography.bodySmall)
-        if (!msg.audioFilePath.isNullOrBlank()) {
+
+        Spacer(modifier = Modifier.height(8.dp))
+        val ep = currentEpisode
+        if (ep == null) {
+          Text(
+            "Esperando voz o toque en puerta. LIBIAMA detecta la visita automáticamente, abre su tiempo de espera para escucharte, responde y notifica al hogar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+          Spacer(modifier = Modifier.height(10.dp))
+          GelFloatingButton(
+            text = if (isVoiceListening) "Escuchando (${listenRemainingSeconds}s)..." else "Atender Visita / Escuchar",
+            icon = Icons.Rounded.Mic,
+            enabled = !isVoiceListening,
+            onClick = { runWithMic("voice") { viewModel.startManualListeningForEpisode() } },
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "reception_voice_btn"
+          )
+        } else {
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusPill(
+              label = ep.state.label,
+              color = when (ep.state) {
+                ReceptionEpisodeState.VISIT_COMPLETED, ReceptionEpisodeState.MESSAGE_SAVED -> ext.onlineAccent
+                ReceptionEpisodeState.NEEDS_ATTENTION -> ext.warningAccent
+                else -> MaterialTheme.colorScheme.primary
+              }
+            )
+            StatusPill(label = ep.detectedIntent.label, color = MaterialTheme.colorScheme.secondary)
+            StatusPill(label = "Aviso: ${ep.residentNotifyState.label}", color = MaterialTheme.colorScheme.tertiary)
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+          Text("Visitante: ${ep.visitorName} (${ep.visitorNameSource})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+          Text("Para: ${ep.requestedResidentName}", style = MaterialTheme.typography.bodySmall)
+          Text("Motivo: ${ep.reasonSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          if (ep.playedClipTitle.isNotBlank()) {
+            Text("Audio reproducido: ${ep.playedClipTitle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+          }
+          Text(
+            "Confianzas separadas — ASR ${(ep.asrConfidence * 100).toInt()}% • Intención ${(ep.intentConfidence * 100).toInt()}% • Entidad ${(ep.entityConfidence * 100).toInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+
+          if (episodeTurns.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            ExpandableGelCard(
+              title = "Conversación (${episodeTurns.size} turno(s))",
+              subtitle = episodeTurns.lastOrNull()?.rawTranscript ?: "",
+              icon = Icons.Rounded.RecordVoiceOver
+            ) {
+              episodeTurns.forEach { turn ->
+                Text(
+                  "${turn.speakerRole}: ${turn.rawTranscript}",
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = if (turn.speakerRole == "VISITANTE") FontWeight.SemiBold else FontWeight.Normal
+                )
+                if (turn.decisionReason.isNotBlank()) {
+                  Text("  ↳ ${turn.decisionReason}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+              }
+            }
+          }
+
+          // Quick One-Tap Operator Controls
+          Spacer(modifier = Modifier.height(10.dp))
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+              onClick = { viewModel.respondEpisodeQuickly(ep.episodeId, AudioSituation.ESPERA_RESPUESTA, ReceptionEpisodeState.WAITING_FOR_RESIDENT) },
+              modifier = Modifier.height(42.dp)
+            ) {
+              Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Espera")
+            }
+            OutlinedButton(
+              onClick = { viewModel.respondEpisodeQuickly(ep.episodeId, AudioSituation.NO_DISPONIBLE, ReceptionEpisodeState.WAITING_FOR_RESIDENT) },
+              modifier = Modifier.height(42.dp)
+            ) {
+              Text("No disponible")
+            }
+            val targetRes = residents.firstOrNull { it.id == ep.requestedResidentId } ?: residents.firstOrNull()
+            if (targetRes != null) {
+              OutlinedButton(
+                onClick = { viewModel.startInternalCall(targetRes, ep.visitorName, ep.reasonSummary) },
+                modifier = Modifier.height(42.dp).testTag("reception_internal_call_btn")
+              ) {
+                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Llamar")
+              }
+            }
+            OutlinedButton(
+              onClick = { viewModel.requestVisitorAudioConsent(ep.episodeId) },
+              modifier = Modifier.height(42.dp)
+            ) {
+              Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Grabar nota")
+            }
+            Button(
+              onClick = { viewModel.markEpisodeAttended(ep.episodeId) },
+              modifier = Modifier.height(42.dp)
+            ) {
+              Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Atendido")
+            }
+            TextButton(onClick = { viewModel.cancelEpisode(ep.episodeId) }) {
+              Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Cerrar")
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Explicit Visitor Consent Panel for .m4a Audio Recording
+    if (awaitingConsentId != null) {
+      val consentEpId = awaitingConsentId!!
+      item {
+        GelPanel(accentColor = ext.onlineAccent) {
+          Text("Autorización del Visitante para Grabar Audio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          Text(
+            "LIBIAMA no graba mensajes de audio sin confirmación explícita.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
           Spacer(modifier = Modifier.height(8.dp))
-          OutlinedButton(
-            onClick = {
-              viewModel.playAudioFile(msg.audioFilePath)
-              viewModel.markVisitorRead(msg.id)
-            },
-            modifier = Modifier.height(44.dp)
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = consentChecked, onCheckedChange = { consentChecked = it })
+            Text("El visitante acepta grabar su nota de audio en el centro local.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GelFloatingButton(
+              text = if (isRecording) "Detener y Guardar" else "Grabar Nota",
+              icon = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+              enabled = consentChecked || isRecording,
+              onClick = {
+                if (isRecording) {
+                  val res = viewModel.stopRecordingForVisitor()
+                  if (res != null) {
+                    recordedAudioPath = res.first
+                    recordedDuration = res.second
+                    viewModel.saveConsentAudioForEpisode(consentEpId, res.first, res.second, currentEpisode?.reasonSummary ?: "")
+                    consentChecked = false
+                    recordedAudioPath = null
+                    recordedDuration = 0
+                  }
+                } else {
+                  runWithMic("consent_rec") { viewModel.startAudioRecording("visitor_consent") }
+                }
+              },
+              modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+              onClick = {
+                consentChecked = false
+                viewModel.cancelVisitorAudioConsent(consentEpId)
+              },
+              modifier = Modifier.height(48.dp)
+            ) {
+              Text("Solo texto")
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Auto-Filled Visitor Mailbox
+    item {
+      Text("Buzón Automático de Visitas (${messages.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    }
+
+    if (messages.isEmpty()) {
+      item {
+        GelPanel {
+          Text(
+            "El buzón se llena automáticamente cuando una visita deja un recado, paquete o no recibe respuesta.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+    } else {
+      items(messages, key = { it.id }) { msg ->
+        GelPanel(contentPadding = PaddingValues(14.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
           ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Reproducir mensaje (${msg.durationSeconds}s)")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = if (msg.isRead) Icons.Rounded.DoneAll else Icons.Rounded.MarkEmailUnread,
+                contentDescription = null,
+                tint = if (msg.isRead) ext.onlineAccent else MaterialTheme.colorScheme.primary
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Column {
+                Text(msg.visitorName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                  "Para ${msg.requestedResidentName} • ${dateFmt.format(Date(msg.timestampMillis))}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+            ThreeDotActionMenu(
+              actions = listOf(
+                ContextMenuAction("Marcar leído", Icons.Rounded.DoneAll) { viewModel.markVisitorRead(msg.id) },
+                ContextMenuAction("Eliminar", Icons.Rounded.Delete) { viewModel.deleteVisitorMessage(msg.id) }
+              )
+            )
+          }
+          Spacer(modifier = Modifier.height(4.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (msg.intentName.isNotBlank()) StatusPill(label = msg.intentName, color = MaterialTheme.colorScheme.secondary)
+            if (msg.deliveryType.isNotBlank()) StatusPill(label = msg.deliveryType, color = MaterialTheme.colorScheme.primary)
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(msg.noteText, style = MaterialTheme.typography.bodySmall)
+          if (!msg.audioFilePath.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+              onClick = {
+                viewModel.playAudioFile(msg.audioFilePath)
+                viewModel.markVisitorRead(msg.id)
+              },
+              modifier = Modifier.height(44.dp)
+            ) {
+              Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Reproducir nota autorizada (${msg.durationSeconds}s)")
+            }
           }
         }
       }
     }
   }
 
-  if (showAddPhraseDialog) {
-    var phrase by remember { mutableStateOf("") }
-    var intentGroup by remember { mutableStateOf("SOLICITUD_VISITA") }
-    var selectedSit by remember { mutableStateOf(AudioSituation.BIENVENIDA_VISITA) }
+  // Secondary optional dialog for manually typing a mailbox record if needed
+  if (showManualEntryDialog) {
+    var visitorName by remember { mutableStateOf("") }
+    var targetResident by remember { mutableStateOf(residents.firstOrNull()?.name ?: "Hogar") }
+    var note by remember { mutableStateOf("") }
     AlertDialog(
-      onDismissRequest = { showAddPhraseDialog = false },
-      title = { Text("Nueva Frase de Recepción") },
+      onDismissRequest = { showManualEntryDialog = false },
+      title = { Text("Registro Manual en Buzón") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(value = phrase, onValueChange = { phrase = it }, label = { Text("Frase o palabra clave") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-          OutlinedTextField(value = intentGroup, onValueChange = { intentGroup = it }, label = { Text("Intención") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            AudioSituation.entries.take(5).forEach { sit ->
-              FilterChip(selected = selectedSit == sit, onClick = { selectedSit = sit }, label = { Text(sit.label) })
-            }
-          }
+          OutlinedTextField(value = visitorName, onValueChange = { visitorName = it }, label = { Text("Nombre del visitante") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(value = targetResident, onValueChange = { targetResident = it }, label = { Text("Destinatario") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Recado o detalle") }, modifier = Modifier.fillMaxWidth())
         }
       },
       confirmButton = {
         Button(
           onClick = {
-            viewModel.addPhraseTrigger(phrase, intentGroup, null, selectedSit)
-            showAddPhraseDialog = false
+            viewModel.submitVisitorMessage(visitorName, targetResident, note, null, 0, false)
+            showManualEntryDialog = false
           },
-          enabled = phrase.isNotBlank()
+          enabled = note.isNotBlank() || visitorName.isNotBlank()
         ) { Text("Guardar") }
       },
-      dismissButton = { TextButton(onClick = { showAddPhraseDialog = false }) { Text("Cancelar") } }
+      dismissButton = { TextButton(onClick = { showManualEntryDialog = false }) { Text("Cancelar") } }
     )
   }
 }

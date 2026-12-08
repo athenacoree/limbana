@@ -1,7 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LibiamaApplication
@@ -9,12 +14,15 @@ import com.example.data.db.AudioClipEntity
 import com.example.data.db.AutomationRuleEntity
 import com.example.data.db.CallRecordEntity
 import com.example.data.db.ConnectedDeviceEntity
+import com.example.data.db.ConversationTurnEntity
 import com.example.data.db.EventLogEntity
+import com.example.data.db.InternalNotificationEntity
 import com.example.data.db.PendingDeviceMessageEntity
 import com.example.data.db.PhraseTriggerEntity
 import com.example.data.db.ReminderEntity
 import com.example.data.db.ResidentEntity
 import com.example.data.db.SmsCodeRuleEntity
+import com.example.data.db.VisitEpisodeEntity
 import com.example.data.db.VisitorMessageEntity
 import com.example.data.db.VoiceProfileEntity
 import com.example.data.model.AudioClipCategory
@@ -24,31 +32,39 @@ import com.example.data.model.AudioSituation
 import com.example.data.model.AutomationAction
 import com.example.data.model.AutomationTrigger
 import com.example.data.model.AvailabilityStatus
-import com.example.data.model.CommPreference
 import com.example.data.model.DeviceRole
 import com.example.data.model.EventCategory
 import com.example.data.model.EventSeverity
-import com.example.data.model.FamilyRole
 import com.example.data.model.HomeMode
-import com.example.data.model.PresenceState
+import com.example.data.model.ReceptionEpisodeState
 import com.example.data.model.SmsActionType
 import com.example.data.model.ThemeMode
 import com.example.data.preferences.HubSettings
 import com.example.service.ActiveInternalCall
+import com.example.service.AsrCaptureResult
+import com.example.service.AsrEngineMode
 import com.example.service.BtPeerInfo
 import com.example.service.DeviceCapabilities
+import com.example.service.DeviceCapabilityProfiler
 import com.example.service.LibiamaHubService
+import com.example.service.MicOwnerState
+import com.example.service.NotificationChannelHealth
+import com.example.service.NotificationHelper
 import com.example.service.PhraseMatchResult
 import com.example.service.SpeakerMatchResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LibiamaViewModel(application: Application) : AndroidViewModel(application) {
   private val app = application as LibiamaApplication
   val coordinator = app.coordinator
@@ -99,13 +115,40 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
   val eventLogs: StateFlow<List<EventLogEntity>> = repo.eventLogs
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val visitEpisodes: StateFlow<List<VisitEpisodeEntity>> = repo.visitEpisodes
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val internalNotifications: StateFlow<List<InternalNotificationEntity>> = repo.internalNotifications
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  // Reception State Machine & ASR State
+  val currentEpisode: StateFlow<VisitEpisodeEntity?> = coordinator.receptionMachine.currentEpisode
+  val awaitingAudioConsentEpisodeId: StateFlow<String?> = coordinator.receptionMachine.awaitingAudioConsentEpisodeId
+  val missingHumanSituation: StateFlow<AudioSituation?> = coordinator.receptionMachine.missingHumanSituation
+  val lastResponseConfirmation: StateFlow<String?> = coordinator.receptionMachine.lastResponseConfirmation
+
+  val activeEpisodeTurns: StateFlow<List<ConversationTurnEntity>> = currentEpisode
+    .flatMapLatest { ep ->
+      if (ep == null) flowOf(emptyList()) else repo.observeTurnsForEpisode(ep.episodeId)
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
   val isKnockMonitoring: StateFlow<Boolean> = coordinator.knockMonitor.isMonitoring
+  val isVadActive: StateFlow<Boolean> = coordinator.knockMonitor.vadActive
+  val micOwnerState: StateFlow<MicOwnerState> = coordinator.captureCoordinator.ownerState
   val audioLevel: StateFlow<Float> = coordinator.knockMonitor.currentLevel
   val waveformBars: StateFlow<List<Float>> = coordinator.knockMonitor.waveformBars
   val knockError: StateFlow<String?> = coordinator.knockMonitor.lastError
 
-  val isVoiceListening: StateFlow<Boolean> = coordinator.voiceEngine.isListening
-  val voiceStatusNote: StateFlow<String> = coordinator.voiceEngine.statusNote
+  val isVoiceListening: StateFlow<Boolean> = coordinator.asrEngine.isListening
+  val voiceStatusNote: StateFlow<String> = coordinator.asrEngine.statusNote
+  val asrEngineMode: StateFlow<AsrEngineMode> = coordinator.asrEngine.engineMode
+  val isModelLoadedInRam: StateFlow<Boolean> = coordinator.asrEngine.isModelLoadedInRam
+  val partialTranscript: StateFlow<String> = coordinator.asrEngine.partialTranscript
+  val listenTotalSeconds: StateFlow<Int> = coordinator.asrEngine.listenTotalSeconds
+  val listenRemainingSeconds: StateFlow<Int> = coordinator.asrEngine.listenRemainingSeconds
+  val voiceEnergyDetectedInWindow: StateFlow<Boolean> = coordinator.asrEngine.voiceEnergyDetectedInWindow
+  val lastAsrResult: StateFlow<AsrCaptureResult?> = coordinator.asrEngine.lastCompletedResult
   val lastPhraseMatch: StateFlow<PhraseMatchResult?> = coordinator.lastRecognizedMatch
   val lastSpeakerMatch: StateFlow<SpeakerMatchResult?> = coordinator.lastSpeakerMatch
 
@@ -128,7 +171,6 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
   val hubServiceRunning: StateFlow<Boolean> = coordinator.hubServiceRunning
   val bannerAlert: StateFlow<String?> = coordinator.lastBannerAlert
 
-  // Internal Call State
   val activeCall: StateFlow<ActiveInternalCall?> = coordinator.callManager.activeCall
   val isCallMuted: StateFlow<Boolean> = coordinator.callManager.isMuted
   val isCallSpeaker: StateFlow<Boolean> = coordinator.callManager.isSpeakerOn
@@ -137,11 +179,44 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
   private val _uiConfirmation = MutableStateFlow<String?>(null)
   val uiConfirmation: StateFlow<String?> = _uiConfirmation.asStateFlow()
 
+  private val _hasMicPermission = MutableStateFlow(
+    ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+  )
+  val hasMicPermission: StateFlow<Boolean> = _hasMicPermission.asStateFlow()
+
+  private val _hasNotificationPermission = MutableStateFlow(checkNotificationPerm())
+  val hasNotificationPermission: StateFlow<Boolean> = _hasNotificationPermission.asStateFlow()
+
   private val _isIntercomTransmitting = MutableStateFlow(false)
   val isIntercomTransmitting: StateFlow<Boolean> = _isIntercomTransmitting.asStateFlow()
 
   private val _isEnrollingVoice = MutableStateFlow(false)
   val isEnrollingVoice: StateFlow<Boolean> = _isEnrollingVoice.asStateFlow()
+
+  private val _isImportingVosk = MutableStateFlow(false)
+  val isImportingVosk: StateFlow<Boolean> = _isImportingVosk.asStateFlow()
+
+  private val _liveCapabilities = MutableStateFlow(DeviceCapabilityProfiler.inspect(app))
+  val liveCapabilities: StateFlow<DeviceCapabilities> = _liveCapabilities.asStateFlow()
+
+  private val _channelHealth = MutableStateFlow(NotificationHelper.inspectChannelsHealth(app))
+  val channelHealth: StateFlow<List<NotificationChannelHealth>> = _channelHealth.asStateFlow()
+
+  private val _pendingDeepLinkRoute = MutableStateFlow<String?>(null)
+  val pendingDeepLinkRoute: StateFlow<String?> = _pendingDeepLinkRoute.asStateFlow()
+
+  private fun checkNotificationPerm(): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+
+  fun onPermissionsUpdated(allowForegroundServiceStart: Boolean = true) {
+    _hasMicPermission.value =
+      ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    _hasNotificationPermission.value = checkNotificationPerm()
+    refreshDiagnostics()
+    coordinator.ensureAutoListeningActive(allowForegroundServiceStart)
+  }
 
   private fun showConfirmation(msg: String) {
     viewModelScope.launch {
@@ -153,6 +228,22 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
 
   fun clearBannerAlert() = coordinator.clearBannerAlert()
 
+  fun handleDeepLinkIntent(intent: Intent?) {
+    val target = intent?.getStringExtra(NotificationHelper.EXTRA_TARGET_ROUTE) ?: return
+    val notifId = intent.getLongExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1L)
+    if (notifId > 0L) viewModelScope.launch { repo.markNotificationRead(notifId) }
+    _pendingDeepLinkRoute.value = target
+  }
+
+  fun consumeDeepLinkRoute() {
+    _pendingDeepLinkRoute.value = null
+  }
+
+  fun refreshDiagnostics() {
+    _liveCapabilities.value = DeviceCapabilityProfiler.inspect(app)
+    _channelHealth.value = NotificationHelper.inspectChannelsHealth(app)
+  }
+
   // Settings & System
   fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
   fun setHomeMode(mode: HomeMode) = viewModelScope.launch {
@@ -163,7 +254,14 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
   fun setDeviceRole(role: DeviceRole) = viewModelScope.launch {
     prefs.setDeviceRole(role)
     val s = prefs.getOnce()
-    coordinator.wifiMesh.updateIdentity(s.nodeName, role == DeviceRole.HUB_J4, s.homeAuthToken, s.udpAudioPort, capabilities.totalRamMb)
+    coordinator.wifiMesh.updateIdentity(
+      s.nodeName,
+      role == DeviceRole.HUB_J4,
+      s.homeAuthToken,
+      s.udpAudioPort,
+      capabilities.totalRamMb,
+      DeviceCapabilityProfiler.isVoskModelValidOnDisk(app)
+    )
     repo.logEvent(EventCategory.SISTEMA, EventSeverity.INFO, "Rol actualizado", role.label)
     showConfirmation("Rol: ${role.label}")
   }
@@ -186,12 +284,41 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
 
   fun setAutoStartOnBoot(enabled: Boolean) = viewModelScope.launch {
     prefs.setAutoStartOnBoot(enabled)
-    showConfirmation(if (enabled) "Auto-inicio al reiniciar activado" else "Auto-inicio desactivado")
+    showConfirmation(if (enabled) "Auto-inicio activado" else "Auto-inicio desactivado")
   }
 
   fun setLowPowerOptimization(enabled: Boolean) = viewModelScope.launch {
     prefs.setLowPowerOptimization(enabled)
-    showConfirmation(if (enabled) "Optimización de batería y memoria activa" else "Modo estándar")
+    showConfirmation(if (enabled) "Optimización RAM/batería activa" else "Modo estándar")
+  }
+
+  fun setLightweightAsrFallback(enabled: Boolean) = viewModelScope.launch {
+    prefs.setLightweightAsrFallback(enabled)
+    showConfirmation(if (enabled) "Modo ligero de respaldo habilitado" else "Respaldo ligero desactivado")
+  }
+
+  fun setExperimentalSpeakerId(enabled: Boolean) = viewModelScope.launch {
+    prefs.setExperimentalSpeakerId(enabled)
+    showConfirmation(if (enabled) "MFCC experimental habilitado (solo orientativo)" else "MFCC experimental desactivado")
+  }
+
+  fun setLockScreenPrivacyHideDetails(hide: Boolean) = viewModelScope.launch {
+    prefs.setLockScreenPrivacyHideDetails(hide)
+    showConfirmation(if (hide) "Detalles ocultos en pantalla bloqueada" else "Vista completa en notificaciones")
+  }
+
+  fun importVoskModelZip(uri: Uri) = viewModelScope.launch {
+    _isImportingVosk.value = true
+    val res = coordinator.asrEngine.importModelZipFromUri(uri)
+    _isImportingVosk.value = false
+    refreshDiagnostics()
+    showConfirmation(res.getOrElse { it.localizedMessage ?: "Error importando modelo Vosk" })
+  }
+
+  fun unloadVoskModelNow() {
+    coordinator.asrEngine.releaseVoskNativeMemory()
+    refreshDiagnostics()
+    showConfirmation("Memoria RAM de Vosk liberada")
   }
 
   // Background Service & Reception
@@ -209,14 +336,15 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     prefs.setKnockMonitoring(enable)
     if (enable) {
       coordinator.knockMonitor.updateSensitivity(settings.value.knockSensitivity)
-      coordinator.knockMonitor.start(viewModelScope)
-      if (hubServiceRunning.value && coordinator.knockMonitor.hasRecordPermission()) {
+      coordinator.knockMonitor.updateCooldownSeconds(settings.value.knockCooldownSeconds)
+      coordinator.captureCoordinator.startMonitoring(viewModelScope)
+      if (hubServiceRunning.value && coordinator.captureCoordinator.hasRecordPermission()) {
         LibiamaHubService.start(app)
       }
       repo.logEvent(EventCategory.RECEPCION, EventSeverity.INFO, "Detección acústica activa", "Sensibilidad ${(settings.value.knockSensitivity * 100).toInt()}%")
       showConfirmation("Detector de golpes encendido")
     } else {
-      coordinator.knockMonitor.stop()
+      coordinator.captureCoordinator.stopMonitoring()
       repo.logEvent(EventCategory.RECEPCION, EventSeverity.INFO, "Detección acústica pausada", "Micrófono en reposo")
       showConfirmation("Detector pausado")
     }
@@ -227,55 +355,90 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     coordinator.knockMonitor.updateSensitivity(value)
   }
 
-  // Voice Recognition & Speaker Profiling (Separated)
-  fun startVoiceRecognitionCapture() {
-    coordinator.voiceEngine.startSingleCapture { transcript ->
-      viewModelScope.launch {
-        coordinator.evaluateVoiceTranscript(transcript)
-      }
-    }
+  fun setKnockCooldownSeconds(sec: Int) = viewModelScope.launch {
+    prefs.setKnockCooldownSeconds(sec)
+    coordinator.knockMonitor.updateCooldownSeconds(sec)
   }
 
-  fun processTextCommand(text: String) = viewModelScope.launch {
+  // Reception Episode Controls
+  fun startManualListeningForEpisode() = viewModelScope.launch {
+    coordinator.receptionMachine.startManualListeningEpisode(viewModelScope)
+  }
+
+  fun processTextCommandDiagnostic(text: String, triggerStateMachine: Boolean = true) = viewModelScope.launch {
     if (text.isBlank()) return@launch
-    val match = coordinator.evaluateVoiceTranscript(text)
+    val match = coordinator.evaluateVoiceTranscript(text, alsoRunStateMachine = triggerStateMachine)
     showConfirmation("Intención: ${match.detectedIntent}")
   }
 
+  fun respondEpisodeQuickly(episodeId: String, situation: AudioSituation, newState: ReceptionEpisodeState? = null) = viewModelScope.launch {
+    coordinator.receptionMachine.respondWithSituation(episodeId, situation, newState)
+    showConfirmation("Respuesta enviada: ${situation.label}")
+  }
+
+  fun markEpisodeAttended(episodeId: String) = viewModelScope.launch {
+    coordinator.receptionMachine.markEpisodeAttended(episodeId)
+    showConfirmation("Visita marcada como atendida")
+  }
+
+  fun cancelEpisode(episodeId: String) = viewModelScope.launch {
+    coordinator.receptionMachine.cancelActiveEpisode(episodeId)
+    showConfirmation("Episodio cerrado")
+  }
+
+  fun requestVisitorAudioConsent(episodeId: String) = viewModelScope.launch {
+    coordinator.receptionMachine.requestVisitorAudioConsent(episodeId)
+  }
+
+  fun cancelVisitorAudioConsent(episodeId: String) = viewModelScope.launch {
+    coordinator.receptionMachine.cancelAudioConsent(episodeId)
+  }
+
+  fun saveConsentAudioForEpisode(episodeId: String, audioPath: String, durationSec: Int, note: String) = viewModelScope.launch {
+    coordinator.receptionMachine.saveConsentAudioMessage(episodeId, audioPath, durationSec, note)
+    showConfirmation("Audio guardado con autorización")
+  }
+
+  // Experimental MFCC Speaker Profiles
   fun enrollSpeakerProfile(resident: ResidentEntity) = viewModelScope.launch {
-    if (!coordinator.speakerEngine.hasMicPermission()) {
-      showConfirmation("Permiso de micrófono necesario para registrar voz")
+    if (!settings.value.experimentalSpeakerIdEnabled) {
+      showConfirmation("Activa primero el modo experimental MFCC en Ajustes")
+      return@launch
+    }
+    if (!coordinator.captureCoordinator.hasRecordPermission()) {
+      showConfirmation("Permiso de micrófono necesario")
       return@launch
     }
     _isEnrollingVoice.value = true
-    val vec = coordinator.speakerEngine.captureAcousticSample(2400L)
+    val sample = coordinator.speakerEngine.captureExperimentalSample(viewModelScope, 2400L)
     _isEnrollingVoice.value = false
-    if (vec != null) {
+    if (sample != null) {
       repo.saveVoiceProfile(
         VoiceProfileEntity(
           residentId = resident.id,
           residentName = resident.name,
-          avgPitchHz = vec.avgPitchHz,
-          spectralCentroid = vec.spectralCentroid,
-          rmsEnergy = vec.rmsEnergy
+          mfccMeanJson = coordinator.speakerEngine.encodeFloatArray(sample.mfccMean),
+          mfccVarJson = coordinator.speakerEngine.encodeFloatArray(sample.mfccVar),
+          rmsEnergy = sample.rmsEnergy,
+          isExperimentalOptIn = true
         )
       )
-      repo.logEvent(EventCategory.VOZ, EventSeverity.INFO, "Perfil de voz registrado", "${resident.name} (${vec.avgPitchHz.toInt()} Hz)")
-      showConfirmation("Perfil de voz guardado para ${resident.name}")
+      repo.logEvent(EventCategory.VOZ, EventSeverity.INFO, "Perfil MFCC experimental guardado", "${resident.name} (${sample.voicedFrames} tramas vocales)")
+      showConfirmation("Perfil MFCC guardado para ${resident.name}")
     } else {
-      showConfirmation("No se detectó voz suficiente, intenta hablar más cerca")
+      showConfirmation("No se captó voz suficiente; habla más cerca")
     }
   }
 
   fun verifySpeakerSample() = viewModelScope.launch {
-    if (!coordinator.speakerEngine.hasMicPermission()) {
-      showConfirmation("Permiso de micrófono requerido")
+    if (!settings.value.experimentalSpeakerIdEnabled) {
+      showConfirmation("Identificación acústica desactivada")
       return@launch
     }
     _isEnrollingVoice.value = true
-    val vec = coordinator.speakerEngine.captureAcousticSample(2000L)
+    val sample = coordinator.speakerEngine.captureExperimentalSample(viewModelScope, 2000L)
     _isEnrollingVoice.value = false
-    val result = coordinator.speakerEngine.identifySpeaker(vec, repo.getVoiceProfilesOnce())
+    val result = coordinator.speakerEngine.identifyExperimentalSpeaker(sample, repo.getVoiceProfilesOnce(), featureEnabled = true)
     showConfirmation(result.advisoryNote)
   }
 
@@ -286,7 +449,7 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     repo.savePhraseTrigger(
       PhraseTriggerEntity(
         phrase = phrase.trim(),
-        intentGroup = intentGroup.trim().ifBlank { "SOLICITUD_VISITA" },
+        intentGroup = intentGroup.trim().ifBlank { "SOLICITAR_PERSONA" },
         targetResidentId = residentId,
         situation = situation,
         isEnabled = true
@@ -336,8 +499,14 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     coordinator.callManager.acceptIncomingCall(viewModelScope, settings.value.udpAudioPort)
   }
 
-  fun rejectIncomingCall() = coordinator.callManager.rejectIncomingCall(viewModelScope)
-  fun endInternalCall() = coordinator.callManager.endCall(viewModelScope)
+  fun rejectIncomingCall() = viewModelScope.launch {
+    coordinator.callManager.rejectIncomingCall(viewModelScope)
+  }
+
+  fun endInternalCall() = viewModelScope.launch {
+    coordinator.callManager.endCall(viewModelScope)
+  }
+
   fun dismissCallOverlay() = coordinator.callManager.dismissCallOverlay()
   fun toggleCallMute() = coordinator.callManager.toggleMute()
   fun toggleCallSpeaker() = coordinator.callManager.toggleSpeaker()
@@ -377,10 +546,10 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     showConfirmation("Código SMS evaluado")
   }
 
-  // Reception Mailbox (with explicit consent)
+  // Mailbox (auto-filled by reception + secondary manual entry)
   fun submitVisitorMessage(visitorName: String, residentName: String, note: String, audioPath: String?, durationSec: Int, consentGiven: Boolean) = viewModelScope.launch {
     if (audioPath != null && !consentGiven) {
-      showConfirmation("Se requiere consentimiento del visitante para guardar audio")
+      showConfirmation("Se requiere autorización del visitante para guardar audio")
       return@launch
     }
     val cleanVisitor = visitorName.trim().ifBlank { "Visitante" }
@@ -389,21 +558,22 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
       VisitorMessageEntity(
         visitorName = cleanVisitor,
         requestedResidentName = cleanResident,
-        noteText = note.trim().ifBlank { if (audioPath != null) "Mensaje grabado con consentimiento." else "Solicitud registrada en recepción." },
+        noteText = note.trim().ifBlank { if (audioPath != null) "Mensaje grabado con consentimiento." else "Recado guardado." },
         audioFilePath = if (consentGiven) audioPath else null,
         durationSeconds = if (consentGiven) durationSec else 0,
         recordingConsentGiven = consentGiven,
+        fieldConfidenceNote = "Entrada manual secundaria",
         isRead = false
       )
     )
-    coordinator.broadcastLocalAlert("Visita registrada: $cleanVisitor", "Para $cleanResident")
-    showConfirmation("Mensaje guardado en buzón")
+    coordinator.broadcastLocalAlert("Recado registrado: $cleanVisitor", "Para $cleanResident")
+    showConfirmation("Guardado en buzón")
   }
 
   fun markVisitorRead(id: Long) = viewModelScope.launch { repo.markVisitorMessageRead(id) }
   fun deleteVisitorMessage(id: Long) = viewModelScope.launch { repo.deleteVisitorMessage(id) }
 
-  // Pre-recorded Audio Library (NO TTS)
+  // 21-Situation Human Audio Library (ZERO TTS, ZERO TONE SUBSTITUTION)
   fun setAudioOutputRoute(route: AudioOutputRoute) = viewModelScope.launch {
     prefs.setAudioOutputRoute(route)
     coordinator.audioEngine.applyAudioRoute(route)
@@ -412,7 +582,7 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
 
   fun setAudioSelectionMode(mode: AudioSelectionMode) = viewModelScope.launch {
     prefs.setAudioSelectionMode(mode)
-    showConfirmation("Selección de audio: ${mode.label}")
+    showConfirmation("Selección: ${mode.label}")
   }
 
   fun startAudioRecording(prefix: String = "clip"): Boolean {
@@ -421,19 +591,28 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     return ok
   }
 
-  fun stopAndSaveAudioRecording(title: String, category: AudioClipCategory, situation: AudioSituation) = viewModelScope.launch {
+  fun stopAndSaveAudioRecording(
+    title: String,
+    category: AudioClipCategory,
+    situation: AudioSituation,
+    replacingClipId: Long? = null
+  ) = viewModelScope.launch {
     val result = coordinator.audioEngine.stopRecording()
     if (result != null) {
+      if (replacingClipId != null && replacingClipId > 0L) {
+        repo.deleteAudioClip(replacingClipId)
+      }
       repo.saveAudioClip(
         AudioClipEntity(
-          title = title.trim().ifBlank { "Audio ${category.label}" },
+          title = title.trim().ifBlank { situation.label },
           category = category,
           situation = situation,
           filePath = result.first,
+          isHumanRecording = true,
           durationSeconds = result.second
         )
       )
-      showConfirmation("Audio guardado (${result.second}s)")
+      showConfirmation("Grabación humana guardada (${result.second}s)")
     }
   }
 
@@ -444,22 +623,37 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     if (imported != null) {
       repo.saveAudioClip(
         AudioClipEntity(
-          title = title.trim().ifBlank { "Audio importado" },
+          title = title.trim().ifBlank { situation.label },
           category = category,
           situation = situation,
           filePath = imported.first,
+          isHumanRecording = true,
           durationSeconds = imported.second
         )
       )
-      showConfirmation("Archivo de audio importado")
+      showConfirmation("Audio humano importado")
     } else {
       showConfirmation("No se pudo importar el archivo de audio")
     }
   }
 
+  fun renameAudioClip(clip: AudioClipEntity, newTitle: String) = viewModelScope.launch {
+    if (newTitle.isBlank()) return@launch
+    repo.saveAudioClip(clip.copy(title = newTitle.trim()))
+    showConfirmation("Nombre actualizado")
+  }
+
   fun setFallbackAudio(clipId: Long) = viewModelScope.launch {
     repo.setFallbackAudio(clipId)
-    showConfirmation("Audio alternativo de respaldo actualizado")
+    showConfirmation("Respaldo humano actualizado")
+  }
+
+  fun shareHumanClipsToDevices() = viewModelScope.launch {
+    val (sentCount, peerCount) = coordinator.shareHumanClipsToAuthorizedDevices()
+    showConfirmation(
+      if (sentCount > 0) "$sentCount audio(s) compartidos con $peerCount dispositivo(s)"
+      else "No hay grabaciones humanas o equipos autorizados en línea"
+    )
   }
 
   fun playAudioClip(clip: AudioClipEntity) = coordinator.audioEngine.playClip(clip)
@@ -490,7 +684,7 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
           audioPath = rec.first
         )
         repo.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Nota de voz enviada", "Entregada a $sent dispositivo(s)")
-        showConfirmation(if (sent > 0) "Enviado a $sent equipo(s)" else "Guardado en espera de nodos en línea")
+        showConfirmation(if (sent > 0) "Enviado a $sent equipo(s)" else "Guardado en espera de nodos")
       }
     }
   }
@@ -512,7 +706,7 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
     if (name.isBlank() || ip.isBlank()) return@launch
     repo.upsertDiscoveredDevice(name = name.trim(), transport = "WIFI_LOCAL", ipAddress = ip.trim(), port = port, isAuthorized = true)
     val ok = coordinator.wifiMesh.sendPacket(ip.trim(), port, "PING", "Enlace LIBIAMA", "Verificado desde ${settings.value.nodeName}")
-    showConfirmation(if (ok) "Dispositivo conectado y autenticado" else "Equipo registrado en espera de conexión")
+    showConfirmation(if (ok) "Dispositivo conectado y autenticado" else "Equipo registrado en espera")
   }
 
   fun toggleDeviceAuthorization(device: ConnectedDeviceEntity) = viewModelScope.launch {
@@ -540,14 +734,13 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
         )
       )
     }
-    repo.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Mensaje a ${device.deviceName}", if (ok) message else "En cola pendiente: $message")
-    showConfirmation(if (ok) "Mensaje enviado" else "Guardado en cola pendiente hasta que reconecte")
+    showConfirmation(if (ok) "Mensaje enviado" else "Guardado en cola pendiente")
   }
 
   fun broadcastMessageToAll(title: String, message: String) = viewModelScope.launch {
     if (message.isBlank()) return@launch
     val delivered = coordinator.broadcastLocalAlert(title.ifBlank { "Aviso del Hogar" }, message, type = "COMMAND")
-    repo.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Difusión en red local", "$message ($delivered equipos alcanzados)")
+    repo.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Difusión en red local", "$message ($delivered equipos)")
     showConfirmation("Enviado a $delivered dispositivo(s)")
   }
 
@@ -594,7 +787,11 @@ class LibiamaViewModel(application: Application) : AndroidViewModel(application)
   fun toggleReminder(rem: ReminderEntity, active: Boolean) = viewModelScope.launch { repo.toggleReminder(rem, active) }
   fun deleteReminder(id: Long) = viewModelScope.launch { repo.deleteReminder(id) }
 
-  // Logs & Call History
+  // Internal Notification Tray & Logs
+  fun markInternalNotificationRead(id: Long) = viewModelScope.launch { repo.markNotificationRead(id) }
+  fun markInternalNotificationHandled(id: Long) = viewModelScope.launch { repo.markNotificationHandled(id) }
+  fun clearInternalNotifications() = viewModelScope.launch { repo.clearInternalNotifications() }
+
   fun clearAllLogs() = viewModelScope.launch {
     repo.clearAllLogs()
     showConfirmation("Actividad limpiada")

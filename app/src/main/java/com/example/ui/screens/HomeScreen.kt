@@ -15,58 +15,60 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Doorbell
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ROUTE_AUDIOS
+import com.example.ROUTE_DEVICES
+import com.example.ROUTE_RECEPTION
+import com.example.ROUTE_SETTINGS
+import com.example.data.model.AudioSituation
 import com.example.data.model.AvailabilityStatus
-import com.example.data.model.DeviceRole
 import com.example.data.model.HomeMode
 import com.example.ui.LibiamaViewModel
 import com.example.ui.components.ContextMenuAction
-import com.example.ui.components.ExpandableGelCard
 import com.example.ui.components.GelFloatingButton
 import com.example.ui.components.GelLivingCore
 import com.example.ui.components.GelPanel
 import com.example.ui.components.GelSkeletonCard
+import com.example.ui.components.LiveWaveformStrip
 import com.example.ui.components.OfflineModeChip
-import com.example.ui.components.ResidentAvatar
 import com.example.ui.components.StatusPill
 import com.example.ui.components.ThreeDotActionMenu
 import com.example.ui.theme.LocalLibiamaColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
+/**
+ * Pure summary Home Screen (without duplicated full module lists).
+ * Shows hub readiness, home mode, live always-on listening & response confirmation, permissions prompt, and quick navigation.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
   viewModel: LibiamaViewModel,
-  onNavigate: (String) -> Unit
+  onNavigate: (String) -> Unit,
+  onRequestPermissions: () -> Unit = {},
+  onOpenAppSettings: () -> Unit = {}
 ) {
   val ext = LocalLibiamaColors.current
   val isLoading by viewModel.isInitialLoading.collectAsStateWithLifecycle()
@@ -75,16 +77,35 @@ fun HomeScreen(
   val devices by viewModel.connectedDevices.collectAsStateWithLifecycle()
   val visitors by viewModel.visitorMessages.collectAsStateWithLifecycle()
   val pending by viewModel.pendingMessages.collectAsStateWithLifecycle()
+  val internalNotifications by viewModel.internalNotifications.collectAsStateWithLifecycle()
+  val audioClips by viewModel.audioClips.collectAsStateWithLifecycle()
   val hubRunning by viewModel.hubServiceRunning.collectAsStateWithLifecycle()
   val isMonitoring by viewModel.isKnockMonitoring.collectAsStateWithLifecycle()
+  val isVadActive by viewModel.isVadActive.collectAsStateWithLifecycle()
+  val waveform by viewModel.waveformBars.collectAsStateWithLifecycle()
   val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
   val localIp by viewModel.localIp.collectAsStateWithLifecycle()
   val localPort by viewModel.localPort.collectAsStateWithLifecycle()
 
-  val availablePeople = residents.filter { it.availability == AvailabilityStatus.DISPONIBLE }
-  val onlineDevices = devices.filter { it.isOnline }
-  val unreadVisitors = visitors.filter { !it.isRead }
-  val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+  val hasMicPermission by viewModel.hasMicPermission.collectAsStateWithLifecycle()
+  val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsStateWithLifecycle()
+  val isVoiceListening by viewModel.isVoiceListening.collectAsStateWithLifecycle()
+  val listenTotalSeconds by viewModel.listenTotalSeconds.collectAsStateWithLifecycle()
+  val listenRemainingSeconds by viewModel.listenRemainingSeconds.collectAsStateWithLifecycle()
+  val voiceDetected by viewModel.voiceEnergyDetectedInWindow.collectAsStateWithLifecycle()
+  val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
+  val voiceStatusNote by viewModel.voiceStatusNote.collectAsStateWithLifecycle()
+  val lastResponseConfirmation by viewModel.lastResponseConfirmation.collectAsStateWithLifecycle()
+
+  val availableCount = residents.count { it.availability == AvailabilityStatus.DISPONIBLE }
+  val onlineDevicesCount = devices.count { it.isOnline }
+  val unreadVisitorsCount = visitors.count { !it.isRead }
+  val unreadTrayCount = internalNotifications.count { !it.isRead }
+  val latestNotif = internalNotifications.firstOrNull()
+  val recordedSituationsCount = AudioSituation.entries
+    .filter { it.isSpokenReceptionPrompt }
+    .count { sit -> audioClips.any { it.situation == sit && it.isHumanRecording } }
+  val totalSpokenSituations = AudioSituation.entries.count { it.isSpokenReceptionPrompt }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -95,7 +116,147 @@ fun HomeScreen(
       item { GelSkeletonCard() }
       item { GelSkeletonCard() }
     } else {
-      // Hero Frosted Gel Living Core Card
+      if (!hasMicPermission || !hasNotificationPermission) {
+        item {
+          GelPanel(accentColor = ext.warningAccent) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.MicOff, contentDescription = null, tint = ext.warningAccent)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Permisos necesarios para escucha automática", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              if (!hasMicPermission) "Falta el permiso de micrófono para escucharte automáticamente al hablar o tocar."
+              else "Falta el permiso de notificaciones para avisarte en segundo plano.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = onRequestPermissions,
+                modifier = Modifier.weight(1f).height(46.dp).testTag("home_grant_permissions_btn")
+              ) {
+                Text("Conceder permisos")
+              }
+              OutlinedButton(
+                onClick = onOpenAppSettings,
+                modifier = Modifier.height(46.dp)
+              ) {
+                Text("Ajustes")
+              }
+            }
+          }
+        }
+      }
+
+      // Live Always-Listening & Response Confirmation Card
+      item {
+        GelPanel(
+          accentColor = when {
+            isVoiceListening -> MaterialTheme.colorScheme.primary
+            isVadActive -> ext.onlineAccent
+            isMonitoring -> ext.onlineAccent
+            else -> ext.warningAccent
+          }
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = if (isVoiceListening || isMonitoring) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                contentDescription = null,
+                tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else if (isMonitoring) ext.onlineAccent else ext.warningAccent
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Column {
+                Text(
+                  text = when {
+                    isVoiceListening -> "Escuchando ahora (${listenRemainingSeconds}s)"
+                    isMonitoring -> "Escucha Continua Activa"
+                    else -> "Escucha Pausada"
+                  },
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold
+                )
+                Text(
+                  text = voiceStatusNote,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+            StatusPill(
+              label = when {
+                isVoiceListening && (voiceDetected || isVadActive) -> "¡Voz detectada!"
+                isVoiceListening -> "Habla (${listenRemainingSeconds}s)"
+                isVadActive -> "Voz cerca"
+                isMonitoring -> "Siempre ON"
+                else -> "Pausado"
+              },
+              color = if (isVoiceListening || isVadActive) MaterialTheme.colorScheme.primary else if (isMonitoring) ext.onlineAccent else ext.warningAccent
+            )
+          }
+
+          Spacer(modifier = Modifier.height(8.dp))
+          LiveWaveformStrip(bars = waveform, isActive = isMonitoring || isVoiceListening)
+
+          if (isVoiceListening) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val denom = listenTotalSeconds.coerceAtLeast(1).toFloat()
+            LinearProgressIndicator(
+              progress = { (listenRemainingSeconds / denom).coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(6.dp)
+            )
+            if (partialTranscript.isNotBlank()) {
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = "Entendiendo: \"$partialTranscript\"",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+              )
+            }
+          }
+
+          if (!lastResponseConfirmation.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ext.onlineAccent, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = lastResponseConfirmation!!,
+                style = MaterialTheme.typography.labelLarge,
+                color = ext.onlineAccent
+              )
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GelFloatingButton(
+              text = if (isVoiceListening) "Escuchando (${listenRemainingSeconds}s)..." else "Hablar / Escuchar Ahora",
+              icon = Icons.Rounded.Mic,
+              enabled = hasMicPermission && !isVoiceListening,
+              onClick = { viewModel.startManualListeningForEpisode() },
+              modifier = Modifier.weight(1f),
+              testTag = "home_listen_now_btn"
+            )
+            if (!isMonitoring && hasMicPermission) {
+              OutlinedButton(
+                onClick = { viewModel.toggleKnockMonitoring(true) },
+                modifier = Modifier.height(48.dp)
+              ) {
+                Text("Activar")
+              }
+            }
+          }
+        }
+      }
+
       item {
         GelPanel {
           Row(
@@ -111,9 +272,9 @@ fun HomeScreen(
               )
               ThreeDotActionMenu(
                 actions = listOf(
-                  ContextMenuAction("Abrir Recepción", Icons.Rounded.Doorbell) { onNavigate("reception") },
-                  ContextMenuAction("Gestionar Dispositivos", Icons.Rounded.Devices) { onNavigate("devices") },
-                  ContextMenuAction("Configuración General", Icons.Rounded.Settings) { onNavigate("settings") }
+                  ContextMenuAction("Grabar audios de voz ($recordedSituationsCount/$totalSpokenSituations)", Icons.Rounded.Hearing) { onNavigate(ROUTE_AUDIOS) },
+                  ContextMenuAction("Gestionar dispositivos", Icons.Rounded.Devices) { onNavigate(ROUTE_DEVICES) },
+                  ContextMenuAction("Ajustes del sistema", Icons.Rounded.Settings) { onNavigate(ROUTE_SETTINGS) }
                 )
               )
             }
@@ -122,7 +283,7 @@ fun HomeScreen(
           Spacer(modifier = Modifier.height(6.dp))
 
           GelLivingCore(
-            isActive = hubRunning || isMonitoring,
+            isActive = hubRunning || isMonitoring || isVoiceListening,
             audioLevel = audioLevel,
             centerIcon = Icons.Rounded.Home,
             headline = settings.nodeName,
@@ -132,7 +293,6 @@ fun HomeScreen(
 
           Spacer(modifier = Modifier.height(14.dp))
 
-          // Home Mode Selector Pills
           FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -173,194 +333,105 @@ fun HomeScreen(
         }
       }
 
-      // Quick Access Actions
+      // Live Home Summary Counters
       item {
         GelPanel {
-          Text("Accesos Rápidos", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          Text("Resumen del Hogar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
           Spacer(modifier = Modifier.height(10.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GelFloatingButton(
-              text = "Recepción",
-              icon = Icons.Rounded.Hearing,
-              onClick = { onNavigate("reception") },
-              modifier = Modifier.weight(1f),
-              testTag = "quick_reception_btn"
+
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SummaryMetricTile(
+              label = "Micrófono",
+              value = if (isMonitoring) "Activo" else "En reposo",
+              accent = if (isMonitoring) ext.onlineAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.weight(1f)
             )
-            GelFloatingButton(
-              text = "Llamadas",
-              icon = Icons.Rounded.Call,
-              onClick = { onNavigate("communication") },
-              modifier = Modifier.weight(1f),
-              testTag = "quick_comms_btn"
+            SummaryMetricTile(
+              label = "Equipos en red",
+              value = "$onlineDevicesCount / ${devices.size}",
+              accent = if (onlineDevicesCount > 0) ext.onlineAccent else ext.warningAccent,
+              modifier = Modifier.weight(1f)
             )
           }
+
           Spacer(modifier = Modifier.height(8.dp))
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            AssistChip(
-              onClick = { onNavigate("personas") },
-              leadingIcon = { Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Personas") }
-            )
-            AssistChip(
-              onClick = { onNavigate("audios") },
-              leadingIcon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Audios") }
-            )
-            AssistChip(
-              onClick = { onNavigate("automations") },
-              leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Reglas") }
-            )
-            AssistChip(
-              onClick = { onNavigate("devices") },
-              leadingIcon = { Icon(Icons.Rounded.Devices, contentDescription = null, modifier = Modifier.size(16.dp)) },
-              label = { Text("Dispositivos") }
-            )
-          }
-        }
-      }
 
-      // Expandable Floating Card: Connected Devices & Center Status
-      item {
-        ExpandableGelCard(
-          title = "Centro y Dispositivos Conectados",
-          subtitle = "${onlineDevices.size} en línea de ${devices.size} registrados • ${viewModel.capabilities.compatibilitySummary}",
-          icon = Icons.Rounded.Devices,
-          trailingBadge = {
-            StatusPill(
-              label = "${onlineDevices.size} activos",
-              color = if (onlineDevices.isNotEmpty()) ext.onlineAccent else ext.warningAccent
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SummaryMetricTile(
+              label = "Familia disponible",
+              value = "$availableCount / ${residents.size}",
+              accent = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.weight(1f)
+            )
+            SummaryMetricTile(
+              label = "Pendientes / Buzón",
+              value = "${unreadVisitorsCount + pending.size + unreadTrayCount}",
+              accent = if (unreadVisitorsCount + pending.size + unreadTrayCount > 0) ext.warningAccent else ext.onlineAccent,
+              modifier = Modifier.weight(1f)
             )
           }
-        ) {
-          if (devices.isEmpty()) {
-            Text("Aún no hay teléfonos vinculados. Abre Dispositivos para descubrir equipos por Wi-Fi local o Bluetooth.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = { onNavigate("devices") }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-              Text("Buscar Teléfonos Cercanos")
-            }
-          } else {
-            devices.take(4).forEach { dev ->
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(dev.deviceName, style = MaterialTheme.typography.labelLarge)
-                  Text("${dev.transport} • ${dev.ipAddress.ifBlank { dev.bluetoothAddress }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                StatusPill(
-                  label = if (dev.isOnline) "En línea" else "Desconectado",
-                  color = if (dev.isOnline) ext.onlineAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-              }
-            }
-          }
-        }
-      }
 
-      // Expandable Floating Card: Available People
-      item {
-        ExpandableGelCard(
-          title = "Personas Disponibles",
-          subtitle = "${availablePeople.size} disponible(s) de ${residents.size} integrante(s)",
-          icon = Icons.Rounded.Group,
-          trailingBadge = {
-            StatusPill(label = "${availablePeople.size}/${residents.size}", color = MaterialTheme.colorScheme.primary)
-          }
-        ) {
-          if (residents.isEmpty()) {
-            Text("No hay integrantes registrados todavía. Agrega familiares para habilitar horarios, llamadas y recepción.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = { onNavigate("personas") }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-              Text("Registrar Integrante")
-            }
-          } else {
-            residents.forEach { res ->
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                ResidentAvatar(name = res.name, photoPath = res.photoPath, size = 36.dp)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(res.name, style = MaterialTheme.typography.labelLarge)
-                  Text("${res.roleLabel} • ${res.availability.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                OutlinedButton(
-                  onClick = { viewModel.startInternalCall(res, "Inicio", "Llamada directa desde panel") },
-                  modifier = Modifier.height(40.dp)
-                ) {
-                  Text("Llamar")
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Expandable Floating Card: Recent Visits & Pending Messages
-      item {
-        ExpandableGelCard(
-          title = "Visitas y Mensajes Pendientes",
-          subtitle = "${unreadVisitors.size} visita(s) sin leer • ${pending.size} aviso(s) en cola",
-          icon = Icons.Rounded.MarkEmailUnread,
-          trailingBadge = {
-            if (unreadVisitors.isNotEmpty() || pending.isNotEmpty()) {
-              StatusPill(label = "${unreadVisitors.size + pending.size} pend.", color = ext.warningAccent)
-            }
-          }
-        ) {
-          if (visitors.isEmpty() && pending.isEmpty()) {
-            Text("Buzón de visitas y cola de envíos al día.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-          } else {
-            visitors.take(3).forEach { v ->
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text("${v.visitorName} -> ${v.requestedResidentName}", style = MaterialTheme.typography.labelLarge)
-                  Text(v.noteText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(timeFmt.format(Date(v.timestampMillis)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              }
-            }
-            if (pending.isNotEmpty()) {
-              Spacer(modifier = Modifier.height(6.dp))
-              Text("En cola de entrega para equipos desconectados: ${pending.size}", style = MaterialTheme.typography.labelMedium, color = ext.warningAccent)
-            }
-          }
-        }
-      }
-
-      // Reception State Card
-      item {
-        ExpandableGelCard(
-          title = "Estado del Sistema de Recepción",
-          subtitle = if (isMonitoring) "Micrófono detectando golpes y sonidos" else "Micrófono en espera",
-          icon = Icons.Rounded.Shield
-        ) {
-          Text(
-            "Perfil de hardware: ${viewModel.capabilities.manufacturer} ${viewModel.capabilities.model} (Android ${viewModel.capabilities.androidVersion}, ${viewModel.capabilities.totalRamMb} MB RAM)",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+          Spacer(modifier = Modifier.height(10.dp))
+          StatusPill(
+            label = if (recordedSituationsCount == totalSpokenSituations) {
+              "21/21 situaciones grabadas con voz real"
+            } else {
+              "Faltan ${totalSpokenSituations - recordedSituationsCount} audios humanos por grabar en Audios"
+            },
+            color = if (recordedSituationsCount == totalSpokenSituations) ext.onlineAccent else ext.warningAccent
           )
-          Spacer(modifier = Modifier.height(8.dp))
-          OutlinedButton(
-            onClick = { onNavigate("reception") },
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-          ) {
-            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Ir a Recepción Inteligente")
+
+          Spacer(modifier = Modifier.height(14.dp))
+          GelFloatingButton(
+            text = "Ir a Recepción Inteligente",
+            icon = Icons.Rounded.Hearing,
+            onClick = { onNavigate(ROUTE_RECEPTION) },
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "quick_reception_btn"
+          )
+        }
+      }
+
+      // Latest Tray Event Only (full detail lives in Actividad / Bandeja Interna)
+      item {
+        GelPanel {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Último Aviso en Bandeja Interna", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          if (latestNotif == null) {
+            Text(
+              "Sin avisos recientes. Cada llamada, visita o fallo queda registrado en Bandeja Interna.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          } else {
+            Text(latestNotif.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(latestNotif.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(4.dp))
+            StatusPill(
+              label = "${latestNotif.origin.label} • ${latestNotif.deliveryState.label}",
+              color = MaterialTheme.colorScheme.secondary
+            )
           }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun SummaryMetricTile(
+  label: String,
+  value: String,
+  accent: androidx.compose.ui.graphics.Color,
+  modifier: Modifier = Modifier
+) {
+  GelPanel(modifier = modifier, contentPadding = PaddingValues(12.dp)) {
+    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = accent)
   }
 }

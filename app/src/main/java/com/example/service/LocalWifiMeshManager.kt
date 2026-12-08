@@ -30,7 +30,7 @@ import java.net.ServerSocket
 import java.net.Socket
 
 data class LocalMeshPacket(
-  val type: String, // PING, ALERT, COMMAND, CHAT, INTERCOM_AUDIO, CALL_INVITE, CALL_RINGING, CALL_ACCEPT, CALL_REJECT, CALL_END, CALL_PLAY_AUDIO
+  val type: String, // PING, ALERT, COMMAND, CHAT, INTERCOM_AUDIO, AUDIO_CLIP_SHARE, ACK_ALERT, CALL_INVITE, CALL_RINGING, CALL_ACCEPT, CALL_REJECT, CALL_END, CALL_REBIND, CALL_PLAY_AUDIO
   val senderName: String,
   val senderModel: String = "",
   val androidVersion: String = "",
@@ -42,9 +42,16 @@ data class LocalMeshPacket(
   val title: String,
   val body: String,
   val callId: String = "",
+  val callNonce: String = "",
+  val episodeId: String = "",
+  val messageUuid: String = "",
   val visitorName: String = "",
   val requestedResidentName: String = "",
   val reason: String = "",
+  val situationName: String = "",
+  val batteryPercent: Int = -1,
+  val isCharging: Boolean = false,
+  val supportsVoskOffline: Boolean = false,
   val audioBase64: String? = null,
   val nonce: String = "",
   val signature: String = "",
@@ -76,7 +83,7 @@ class LocalWifiMeshManager(
   private val _boundPort = MutableStateFlow(48921)
   val boundPort: StateFlow<Int> = _boundPort.asStateFlow()
 
-  private val _incomingPackets = MutableSharedFlow<LocalMeshPacket>(extraBufferCapacity = 48)
+  private val _incomingPackets = MutableSharedFlow<LocalMeshPacket>(extraBufferCapacity = 64)
   val incomingPackets: SharedFlow<LocalMeshPacket> = _incomingPackets.asSharedFlow()
 
   private val _rejectedPackets = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -95,13 +102,22 @@ class LocalWifiMeshManager(
   @Volatile private var currentHomeToken: String = ""
   @Volatile private var currentUdpPort: Int = 48922
   @Volatile private var cachedRamMb: Int = 0
+  @Volatile private var cachedSupportsVosk: Boolean = false
 
-  fun updateIdentity(nodeName: String, isHub: Boolean, homeToken: String, udpAudioPort: Int, ramMb: Int) {
+  fun updateIdentity(
+    nodeName: String,
+    isHub: Boolean,
+    homeToken: String,
+    udpAudioPort: Int,
+    ramMb: Int,
+    supportsVosk: Boolean = false
+  ) {
     currentNodeName = nodeName
     currentIsHub = isHub
     currentHomeToken = homeToken
     currentUdpPort = udpAudioPort
     cachedRamMb = ramMb
+    cachedSupportsVosk = supportsVosk
   }
 
   fun refreshLocalIp(): String {
@@ -115,8 +131,22 @@ class LocalWifiMeshManager(
     return ip
   }
 
-  fun startMesh(scope: CoroutineScope, nodeName: String, isHub: Boolean, preferredPort: Int, homeToken: String, udpPort: Int, ramMb: Int) {
-    updateIdentity(nodeName, isHub, homeToken, udpPort, ramMb)
+  fun hasWifiLanIp(): Boolean {
+    val ip = refreshLocalIp()
+    return ip.isNotBlank() && ip != "127.0.0.1"
+  }
+
+  fun startMesh(
+    scope: CoroutineScope,
+    nodeName: String,
+    isHub: Boolean,
+    preferredPort: Int,
+    homeToken: String,
+    udpPort: Int,
+    ramMb: Int,
+    supportsVosk: Boolean = false
+  ) {
+    updateIdentity(nodeName, isHub, homeToken, udpPort, ramMb, supportsVosk)
     refreshLocalIp()
     if (_isServerRunning.value) return
 
@@ -143,7 +173,7 @@ class LocalWifiMeshManager(
   private fun handleIncomingClient(socket: Socket) {
     socket.use { s ->
       runCatching {
-        s.soTimeout = 6000
+        s.soTimeout = 7000
         val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
         val line = reader.readLine() ?: return
         val json = JSONObject(line)
@@ -176,9 +206,16 @@ class LocalWifiMeshManager(
           title = title,
           body = body,
           callId = callId,
+          callNonce = json.optString("callNonce", ""),
+          episodeId = json.optString("episodeId", ""),
+          messageUuid = json.optString("messageUuid", ""),
           visitorName = json.optString("visitorName", ""),
           requestedResidentName = json.optString("requestedResidentName", ""),
           reason = json.optString("reason", ""),
+          situationName = json.optString("situationName", ""),
+          batteryPercent = json.optInt("batteryPercent", -1),
+          isCharging = json.optBoolean("isCharging", false),
+          supportsVoskOffline = json.optBoolean("supportsVoskOffline", false),
           audioBase64 = json.optString("audioBase64", "").ifBlank { null },
           nonce = nonce,
           signature = signature,
@@ -263,9 +300,13 @@ class LocalWifiMeshManager(
     title: String,
     body: String,
     callId: String = "",
+    callNonce: String = "",
+    episodeId: String = "",
+    messageUuid: String = "",
     visitorName: String = "",
     requestedResidentName: String = "",
     reason: String = "",
+    situationName: String = "",
     audioFilePath: String? = null
   ): Boolean {
     if (targetIp.isBlank() || targetPort <= 0) return false
@@ -273,10 +314,11 @@ class LocalWifiMeshManager(
       runCatching {
         val audioB64 = audioFilePath?.let { path ->
           val file = File(path)
-          if (file.exists() && file.length() in 1..1_500_000L) {
+          if (file.exists() && file.length() in 1..2_500_000L) {
             Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
           } else null
         }
+        val (batPct, charging) = DeviceCapabilityProfiler.readBatteryState(context)
         val nonce = security.generateNonce()
         val ts = System.currentTimeMillis()
         val signable = "$type|$currentNodeName|$title|$body|$callId|$nonce|$ts"
@@ -292,12 +334,19 @@ class LocalWifiMeshManager(
           put("senderPort", _boundPort.value)
           put("udpAudioPort", currentUdpPort)
           put("isHub", currentIsHub)
+          put("batteryPercent", batPct)
+          put("isCharging", charging)
+          put("supportsVoskOffline", cachedSupportsVosk)
           put("title", title)
           put("body", body)
           if (callId.isNotBlank()) put("callId", callId)
+          if (callNonce.isNotBlank()) put("callNonce", callNonce)
+          if (episodeId.isNotBlank()) put("episodeId", episodeId)
+          if (messageUuid.isNotBlank()) put("messageUuid", messageUuid)
           if (visitorName.isNotBlank()) put("visitorName", visitorName)
           if (requestedResidentName.isNotBlank()) put("requestedResidentName", requestedResidentName)
           if (reason.isNotBlank()) put("reason", reason)
+          if (situationName.isNotBlank()) put("situationName", situationName)
           if (audioB64 != null) put("audioBase64", audioB64)
           put("nonce", nonce)
           put("signature", signature)

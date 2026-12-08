@@ -19,9 +19,12 @@ import androidx.room.TypeConverters
     VisitorMessageEntity::class,
     ReminderEntity::class,
     AutomationRuleEntity::class,
-    EventLogEntity::class
+    EventLogEntity::class,
+    VisitEpisodeEntity::class,
+    ConversationTurnEntity::class,
+    InternalNotificationEntity::class
   ],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 @TypeConverters(LibiamaTypeConverters::class)
@@ -38,6 +41,9 @@ abstract class LibiamaDatabase : RoomDatabase() {
   abstract fun reminderDao(): ReminderDao
   abstract fun automationRuleDao(): AutomationRuleDao
   abstract fun eventLogDao(): EventLogDao
+  abstract fun visitEpisodeDao(): VisitEpisodeDao
+  abstract fun conversationTurnDao(): ConversationTurnDao
+  abstract fun internalNotificationDao(): InternalNotificationDao
 
   companion object {
     @Volatile private var INSTANCE: LibiamaDatabase? = null

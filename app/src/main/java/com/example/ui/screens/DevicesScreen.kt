@@ -22,12 +22,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.ScheduleSend
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Shield
@@ -75,6 +76,7 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val devices by viewModel.connectedDevices.collectAsStateWithLifecycle()
   val pending by viewModel.pendingMessages.collectAsStateWithLifecycle()
+  val caps by viewModel.liveCapabilities.collectAsStateWithLifecycle()
   val localIp by viewModel.localIp.collectAsStateWithLifecycle()
   val localPort by viewModel.localPort.collectAsStateWithLifecycle()
   val wifiRunning by viewModel.isWifiServerRunning.collectAsStateWithLifecycle()
@@ -106,7 +108,7 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 108.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
-    // Local Node & Network Status Card
+    // 1. Local Node & Network Status Card
     item {
       GelPanel(accentColor = MaterialTheme.colorScheme.primary) {
         Row(
@@ -114,12 +116,12 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
             Icon(Icons.Rounded.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.width(8.dp))
             Column {
               Text(settings.nodeName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-              Text("IP Local: $localIp:$localPort", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              Text("TCP $localIp:$localPort • UDP voz ${settings.udpAudioPort}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
           }
           StatusPill(
@@ -128,12 +130,29 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
           )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
-          "${settings.deviceRole.label} • ${viewModel.capabilities.compatibilitySummary}",
+          "${settings.deviceRole.label} • ${caps.compatibilitySummary}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          StatusPill(
+            label = "RAM libre ${caps.availableRamMb}/${caps.totalRamMb} MB",
+            color = if (caps.availableRamMb >= 380) ext.onlineAccent else ext.warningAccent
+          )
+          StatusPill(
+            label = if (caps.hasEmbeddedVoskModel) "Vosk listo" else "Modo Ligero",
+            color = if (caps.hasEmbeddedVoskModel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+          )
+          if (caps.batteryPercent >= 0) {
+            StatusPill(
+              label = "Bat ${caps.batteryPercent}%${if (caps.isCharging) " ⚡" else ""}",
+              color = if (caps.batteryPercent >= 25 || caps.isCharging) ext.onlineAccent else ext.recordAccent
+            )
+          }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,7 +196,7 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
       }
     }
 
-    // Registered Network Devices
+    // 2. Registered Network Devices (One clean card per phone)
     item {
       Text("Teléfonos Registrados (${devices.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     }
@@ -217,12 +236,12 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
                 buildString {
                   append(dev.transport)
                   if (dev.ipAddress.isNotBlank()) append(" • ${dev.ipAddress}:${dev.port}")
-                  if (dev.ramMb > 0) append(" • ${dev.ramMb} MB")
+                  if (dev.ramMb > 0) append(" • ${dev.ramMb} MB RAM")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
-              Spacer(modifier = Modifier.height(4.dp))
+              Spacer(modifier = Modifier.height(6.dp))
               FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 StatusPill(
                   label = if (dev.isOnline) "En línea" else "Desconectado",
@@ -232,6 +251,15 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
                   label = if (dev.isAuthorized) "Autorizado" else "Pendiente",
                   color = if (dev.isAuthorized) MaterialTheme.colorScheme.primary else ext.warningAccent
                 )
+                if (dev.batteryPercent >= 0) {
+                  StatusPill(
+                    label = "Bat ${dev.batteryPercent}%${if (dev.isCharging) " ⚡" else ""}",
+                    color = if (dev.batteryPercent >= 25 || dev.isCharging) ext.onlineAccent else ext.recordAccent
+                  )
+                }
+                if (dev.supportsVoskOffline) {
+                  StatusPill(label = "Vosk Offline", color = MaterialTheme.colorScheme.secondary)
+                }
               }
             }
             ThreeDotActionMenu(
@@ -252,7 +280,7 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
       }
     }
 
-    // Bluetooth Peers Section
+    // 3. Bluetooth Peers Section
     item {
       ExpandableGelCard(
         title = "Bluetooth del Hogar",
@@ -282,7 +310,7 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
       }
     }
 
-    // Offline Pending Message Queue
+    // 4. Offline Pending Message Queue with retry/expiry visibility
     item {
       ExpandableGelCard(
         title = "Cola de Mensajes Sin Conexión",
@@ -300,30 +328,22 @@ fun DevicesScreen(viewModel: LibiamaViewModel) {
           pending.forEach { msg ->
             Row(
               modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-              horizontalArrangement = Arrangement.SpaceBetween
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
               Column(modifier = Modifier.weight(1f)) {
                 Text("Para ${msg.targetDeviceName} (${msg.targetIp})", style = MaterialTheme.typography.labelLarge)
                 Text(msg.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                  "${msg.deliveryState.label} • Reintentos: ${msg.retryCount}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary
+                )
               }
               Text(timeFmt.format(Date(msg.createdAtMillis)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
           }
         }
-      }
-    }
-
-    // Local Hardware Capability Inspection
-    item {
-      ExpandableGelCard(
-        title = "Diagnóstico de Compatibilidad Local",
-        subtitle = "${viewModel.capabilities.manufacturer} ${viewModel.capabilities.model}",
-        icon = Icons.Rounded.Memory
-      ) {
-        val c = viewModel.capabilities
-        Text("Android ${c.androidVersion} (SDK ${c.sdkInt}) • RAM total: ${c.totalRamMb} MB", style = MaterialTheme.typography.bodySmall)
-        Text("Micrófono: ${if (c.hasMicrophone) "Sí" else "No"} • SIM lista: ${if (c.isSimReady) "Sí" else "No"} • Bluetooth: ${if (c.hasBluetooth) "Sí" else "No"}", style = MaterialTheme.typography.bodySmall)
-        Text("Motor voz sistema: ${if (c.hasOfflineSpeechApi) "Disponible" else "No disponible"} • Blur por hardware: ${if (c.supportsHardwareBlur) "Activo" else "Modo fluido"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
     }
   }

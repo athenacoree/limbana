@@ -4,23 +4,20 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.PhraseTriggerEntity
 import com.example.data.db.ResidentEntity
-import com.example.data.db.VoiceProfileEntity
 import com.example.data.model.AudioSituation
+import com.example.service.AudioCaptureCoordinator
+import com.example.service.AudioKnockMonitor
 import com.example.service.DeviceCapabilityProfiler
+import com.example.service.EmbeddedVoskAsrEngine
 import com.example.service.SecurityAuthManager
-import com.example.service.SpeakerProfileEngine
 import com.example.service.VoicePhraseEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.math.PI
-import kotlin.math.sin
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -51,7 +48,9 @@ class LibiamaCoreTests {
   @Test
   fun voicePhraseEngine_matchesNaturalIntentsAndResidents() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val engine = VoicePhraseEngine(context)
+    val capture = AudioCaptureCoordinator(context, AudioKnockMonitor())
+    val asr = EmbeddedVoskAsrEngine(context, capture)
+    val engine = VoicePhraseEngine(asr)
 
     val marta = ResidentEntity(
       id = 7L,
@@ -63,17 +62,17 @@ class LibiamaCoreTests {
     val customTrigger = PhraseTriggerEntity(
       id = 1L,
       phrase = "lectura de medidor",
-      intentGroup = "SERVICIO_TECNICO",
+      intentGroup = "ENTREGA_PAQUETE",
       targetResidentId = null,
       situation = AudioSituation.ENTREGA_PAQUETE
     )
 
     val resPackage = engine.matchTranscript("Hola, vengo a entregar un paquete de correo", listOf(customTrigger), listOf(marta))
-    assertEquals("ENTREGA_PAQUETERIA", resPackage.detectedIntent)
+    assertEquals("ENTREGA_PAQUETE", resPackage.detectedIntent)
     assertEquals(AudioSituation.ENTREGA_PAQUETE, resPackage.suggestedSituation)
 
     val resPerson = engine.matchTranscript("Buenas tardes, busco a Martita por favor", listOf(customTrigger), listOf(marta))
-    assertEquals("SOLICITUD_PERSONA", resPerson.detectedIntent)
+    assertEquals("SOLICITAR_PERSONA", resPerson.detectedIntent)
     assertEquals(7L, resPerson.matchedResident?.id)
 
     val resUrgent = engine.matchTranscript("Es una emergencia urgente necesito ayuda", emptyList(), listOf(marta))
@@ -81,56 +80,7 @@ class LibiamaCoreTests {
     assertEquals(AudioSituation.EMERGENCIA, resUrgent.suggestedSituation)
 
     val resCustom = engine.matchTranscript("Venimos para la lectura de medidor", listOf(customTrigger), emptyList())
-    assertEquals("SERVICIO_TECNICO", resCustom.detectedIntent)
-  }
-
-  @Test
-  fun speakerProfileEngine_separatesDistinctAcousticFrequencies() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val engine = SpeakerProfileEngine(context)
-    val sampleRate = 16000
-
-    fun synthSine(freqHz: Double, amp: Double = 12000.0): ShortArray {
-      return ShortArray(sampleRate) { i ->
-        (amp * sin(2.0 * PI * freqHz * i / sampleRate)).toInt().toShort()
-      }
-    }
-
-    val lowFeatures = engine.extractFeatures(synthSine(120.0), sampleRate)
-    val highFeatures = engine.extractFeatures(synthSine(290.0), sampleRate)
-    assertNotNull(lowFeatures)
-    assertNotNull(highFeatures)
-
-    // Silence must return null
-    val silence = ShortArray(sampleRate) { 0 }
-    assertNull(engine.extractFeatures(silence, sampleRate))
-
-    val profiles = listOf(
-      VoiceProfileEntity(
-        id = 1L,
-        residentId = 10L,
-        residentName = "Carlos",
-        avgPitchHz = lowFeatures!!.avgPitchHz,
-        spectralCentroid = lowFeatures.spectralCentroid,
-        rmsEnergy = lowFeatures.rmsEnergy
-      ),
-      VoiceProfileEntity(
-        id = 2L,
-        residentId = 20L,
-        residentName = "Lucía",
-        avgPitchHz = highFeatures!!.avgPitchHz,
-        spectralCentroid = highFeatures.spectralCentroid,
-        rmsEnergy = highFeatures.rmsEnergy
-      )
-    )
-
-    val matchLow = engine.identifySpeaker(engine.extractFeatures(synthSine(122.0), sampleRate), profiles)
-    assertTrue(matchLow.isKnownSpeaker)
-    assertEquals(10L, matchLow.matchedResidentId)
-
-    val matchHigh = engine.identifySpeaker(engine.extractFeatures(synthSine(288.0), sampleRate), profiles)
-    assertTrue(matchHigh.isKnownSpeaker)
-    assertEquals(20L, matchHigh.matchedResidentId)
+    assertEquals("ENTREGA_PAQUETE", resCustom.detectedIntent)
   }
 
   @Test

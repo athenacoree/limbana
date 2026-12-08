@@ -1,9 +1,17 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,7 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
@@ -47,6 +54,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,9 +72,12 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,10 +86,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -124,22 +140,36 @@ private data class LibiamaModuleSpec(
 )
 
 class MainActivity : ComponentActivity() {
+  private var boundViewModel: LibiamaViewModel? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     setContent {
       val vm: LibiamaViewModel = viewModel()
+      boundViewModel = vm
+      LaunchedEffect(intent) {
+        vm.handleDeepLinkIntent(intent)
+      }
       val settings by vm.settings.collectAsStateWithLifecycle()
       LibiamaTheme(themeMode = settings.themeMode) {
         LibiamaAppShell(viewModel = vm)
       }
     }
   }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    boundViewModel?.handleDeepLinkIntent(intent)
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibiamaAppShell(viewModel: LibiamaViewModel) {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val ext = LocalLibiamaColors.current
   val navController = rememberNavController()
   val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -147,38 +177,123 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
   val currentRoute = currentDestination?.route ?: ROUTE_HOME
 
   val visitorMessages by viewModel.visitorMessages.collectAsStateWithLifecycle()
+  val internalNotifications by viewModel.internalNotifications.collectAsStateWithLifecycle()
   val uiConfirmation by viewModel.uiConfirmation.collectAsStateWithLifecycle()
   val bannerAlert by viewModel.bannerAlert.collectAsStateWithLifecycle()
   val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
   val isCallMuted by viewModel.isCallMuted.collectAsStateWithLifecycle()
   val isCallSpeaker by viewModel.isCallSpeaker.collectAsStateWithLifecycle()
   val callWaveLevel by viewModel.callWaveLevel.collectAsStateWithLifecycle()
+  val pendingDeepLink by viewModel.pendingDeepLinkRoute.collectAsStateWithLifecycle()
 
-  var showModulesSheet by remember { mutableStateOf(false) }
+  var showAdminSheet by remember { mutableStateOf(false) }
+  var requestedStartupPermissions by rememberSaveable { mutableStateOf(false) }
 
+  val requiredPermissions = remember {
+    buildList {
+      add(Manifest.permission.RECORD_AUDIO)
+      add(Manifest.permission.SEND_SMS)
+      add(Manifest.permission.RECEIVE_SMS)
+      add(Manifest.permission.CALL_PHONE)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+        add(Manifest.permission.BLUETOOTH_SCAN)
+        add(Manifest.permission.BLUETOOTH_ADVERTISE)
+      } else {
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+      }
+    }
+  }
+
+  val autoPermissionsLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestMultiplePermissions()
+  ) {
+    viewModel.onPermissionsUpdated(allowForegroundServiceStart = true)
+  }
+
+  val requestAllMissingPermissions: () -> Unit = remember(context, requiredPermissions) {
+    {
+      val missing = requiredPermissions.filter { perm ->
+        ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+      }
+      if (missing.isNotEmpty()) {
+        autoPermissionsLauncher.launch(missing.toTypedArray())
+      } else {
+        viewModel.onPermissionsUpdated(allowForegroundServiceStart = true)
+      }
+    }
+  }
+
+  val openAppPermissionSettings: () -> Unit = remember(context) {
+    {
+      val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      runCatching { context.startActivity(intent) }
+    }
+  }
+
+  // Automatically request required permissions on launch and start always-on listening
+  LaunchedEffect(Unit) {
+    val missing = requiredPermissions.filter { perm ->
+      ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+    }
+    if (!requestedStartupPermissions && missing.isNotEmpty()) {
+      requestedStartupPermissions = true
+      autoPermissionsLauncher.launch(missing.toTypedArray())
+    }
+    viewModel.onPermissionsUpdated(allowForegroundServiceStart = true)
+  }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.onPermissionsUpdated(allowForegroundServiceStart = true)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
+  // Strictly 3 permanent bottom dock tabs (Inicio, Recepción, Comunicación) + Administrar sheet (6 modules)
   val allModules = remember {
     listOf(
       LibiamaModuleSpec(ROUTE_HOME, "Inicio", "Estado general del hogar", Icons.Rounded.Home, isPrimaryDock = true),
-      LibiamaModuleSpec(ROUTE_RECEPTION, "Recepción", "Portero y buzón de visitas", Icons.Rounded.Doorbell, isPrimaryDock = true),
-      LibiamaModuleSpec(ROUTE_COMMS, "Llamadas", "Comunicación interna y notas", Icons.Rounded.Call, isPrimaryDock = true),
-      LibiamaModuleSpec(ROUTE_PERSONAS, "Personas", "Familiares, horarios y voz", Icons.Rounded.Group, isPrimaryDock = true),
-      LibiamaModuleSpec(ROUTE_AUDIOS, "Audios", "Biblioteca grabada sin voz sintética", Icons.Rounded.GraphicEq),
-      LibiamaModuleSpec(ROUTE_AUTOMATIONS, "Reglas", "Automatizaciones del hogar", Icons.Rounded.AutoAwesome),
-      LibiamaModuleSpec(ROUTE_DEVICES, "Dispositivos", "Teléfonos Wi-Fi y Bluetooth", Icons.Rounded.Devices),
-      LibiamaModuleSpec(ROUTE_ACTIVITY, "Actividad", "Historial y recordatorios", Icons.Rounded.History),
-      LibiamaModuleSpec(ROUTE_SETTINGS, "Ajustes", "Seguridad, SMS y sistema", Icons.Rounded.Settings)
+      LibiamaModuleSpec(ROUTE_RECEPTION, "Recepción", "Atención automática y buzón", Icons.Rounded.Doorbell, isPrimaryDock = true),
+      LibiamaModuleSpec(ROUTE_COMMS, "Comunicación", "Llamadas, intercom y chat LAN", Icons.Rounded.Call, isPrimaryDock = true),
+      LibiamaModuleSpec(ROUTE_PERSONAS, "Personas", "Familiares, horarios y voz", Icons.Rounded.Group),
+      LibiamaModuleSpec(ROUTE_AUDIOS, "Audios", "21 situaciones grabadas reales", Icons.Rounded.GraphicEq),
+      LibiamaModuleSpec(ROUTE_AUTOMATIONS, "Automatizaciones", "Reglas y códigos SMS", Icons.Rounded.AutoAwesome),
+      LibiamaModuleSpec(ROUTE_DEVICES, "Dispositivos", "Equipos Wi-Fi y Bluetooth", Icons.Rounded.Devices),
+      LibiamaModuleSpec(ROUTE_ACTIVITY, "Actividad", "Bandeja, historial y avisos", Icons.Rounded.History),
+      LibiamaModuleSpec(ROUTE_SETTINGS, "Ajustes", "Sistema, Vosk J4 y diagnóstico", Icons.Rounded.Settings)
     )
   }
 
   val dockModules = remember(allModules) { allModules.filter { it.isPrimaryDock } }
+  val adminModules = remember(allModules) { allModules.filter { !it.isPrimaryDock } }
   val activeSpec = remember(currentRoute, allModules) {
     allModules.firstOrNull { it.route == currentRoute } ?: allModules.first()
   }
   val unreadVisitors = visitorMessages.count { !it.isRead }
+  val unreadTray = internalNotifications.count { !it.isRead }
 
   fun navigateToModule(route: String) {
-    showModulesSheet = false
-    navController.navigate(route) {
+    showAdminSheet = false
+    val mapped = when (route) {
+      "recepcion" -> ROUTE_RECEPTION
+      "comunicacion" -> ROUTE_COMMS
+      "actividad" -> ROUTE_ACTIVITY
+      "dispositivos" -> ROUTE_DEVICES
+      else -> route
+    }
+    navController.navigate(mapped) {
       popUpTo(navController.graph.findStartDestination().id) {
         saveState = true
       }
@@ -187,7 +302,13 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
     }
   }
 
-  val blurModifier = if (viewModel.capabilities.supportsHardwareBlur && showModulesSheet) {
+  LaunchedEffect(pendingDeepLink) {
+    val target = pendingDeepLink ?: return@LaunchedEffect
+    navigateToModule(target)
+    viewModel.consumeDeepLinkRoute()
+  }
+
+  val blurModifier = if (viewModel.capabilities.supportsHardwareBlur && showAdminSheet) {
     Modifier.blur(12.dp)
   } else {
     Modifier
@@ -263,10 +384,16 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
                 )
               }
               IconButton(
-                onClick = { showModulesSheet = true },
+                onClick = { showAdminSheet = true },
                 modifier = Modifier.testTag("open_modules_sheet_btn")
               ) {
-                Icon(Icons.Rounded.Apps, contentDescription = "Todos los módulos")
+                BadgedBox(
+                  badge = {
+                    if (unreadTray > 0) Badge { Text("$unreadTray") }
+                  }
+                ) {
+                  Icon(Icons.Rounded.Tune, contentDescription = "Administrar")
+                }
               }
             }
           )
@@ -289,8 +416,13 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
                   onClick = { navigateToModule(mod.route) },
                   modifier = Modifier.testTag("rail_${mod.route}"),
                   icon = {
-                    if (mod.route == ROUTE_RECEPTION && unreadVisitors > 0) {
-                      BadgedBox(badge = { Badge { Text("$unreadVisitors") } }) {
+                    val badgeNum = when (mod.route) {
+                      ROUTE_RECEPTION -> unreadVisitors
+                      ROUTE_ACTIVITY -> unreadTray
+                      else -> 0
+                    }
+                    if (badgeNum > 0) {
+                      BadgedBox(badge = { Badge { Text("$badgeNum") } }) {
                         Icon(mod.icon, contentDescription = mod.title)
                       }
                     } else {
@@ -344,16 +476,26 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
                 .widthIn(max = 880.dp)
             ) {
               composable(ROUTE_HOME) {
-                HomeScreen(viewModel = viewModel, onNavigate = { navigateToModule(it) })
+                HomeScreen(
+                  viewModel = viewModel,
+                  onNavigate = { navigateToModule(it) },
+                  onRequestPermissions = requestAllMissingPermissions,
+                  onOpenAppSettings = openAppPermissionSettings
+                )
               }
               composable(ROUTE_RECEPTION) {
-                ReceptionScreen(viewModel = viewModel)
+                ReceptionScreen(
+                  viewModel = viewModel,
+                  onNavigate = { navigateToModule(it) },
+                  onRequestPermissions = requestAllMissingPermissions,
+                  onOpenAppSettings = openAppPermissionSettings
+                )
               }
               composable(ROUTE_COMMS) {
                 CommunicationScreen(viewModel = viewModel)
               }
               composable(ROUTE_PERSONAS) {
-                PersonasScreen(viewModel = viewModel)
+                PersonasScreen(viewModel = viewModel, onNavigate = { navigateToModule(it) })
               }
               composable(ROUTE_AUDIOS) {
                 AudiosScreen(viewModel = viewModel)
@@ -365,7 +507,7 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
                 DevicesScreen(viewModel = viewModel)
               }
               composable(ROUTE_ACTIVITY) {
-                ActivityScreen(viewModel = viewModel)
+                ActivityScreen(viewModel = viewModel, onNavigate = { navigateToModule(it) })
               }
               composable(ROUTE_SETTINGS) {
                 SettingsScreen(viewModel = viewModel)
@@ -375,7 +517,7 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
         }
       }
 
-      // Floating Frosted Gel Dock ("Pleca Flotante") on Compact screens
+      // 3-Tab Permanent Floating Gel Dock + Administrar Trigger
       if (!isExpanded) {
         Surface(
           modifier = Modifier
@@ -411,18 +553,17 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
               )
             }
             FloatingDockTab(
-              label = "Módulos",
-              icon = Icons.Rounded.Apps,
-              selected = !activeSpec.isPrimaryDock || showModulesSheet,
-              badgeCount = 0,
-              onClick = { showModulesSheet = true },
+              label = "Administrar",
+              icon = Icons.Rounded.Tune,
+              selected = !activeSpec.isPrimaryDock || showAdminSheet,
+              badgeCount = unreadTray,
+              onClick = { showAdminSheet = true },
               modifier = Modifier.weight(1f).testTag("nav_modules")
             )
           }
         }
       }
 
-      // Floating Visual Confirmation Pill
       ConfirmationToastPill(
         message = uiConfirmation,
         modifier = Modifier
@@ -431,11 +572,11 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
       )
     }
 
-    // Blurred-backdrop Floating Module Launcher Sheet for all 9 Modules
-    if (showModulesSheet) {
+    // Blurred Modal Administrar Sheet containing the 6 administrative areas
+    if (showAdminSheet) {
       val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
       ModalBottomSheet(
-        onDismissRequest = { showModulesSheet = false },
+        onDismissRequest = { showAdminSheet = false },
         sheetState = sheetState,
         containerColor = ext.gelSurfaceElevated,
         scrimColor = Color.Black.copy(alpha = 0.52f)
@@ -447,8 +588,8 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
             .padding(bottom = 26.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          Text("Módulos de LIBIAMA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-          Text("Selecciona cualquier área del sistema del hogar", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Text("Administrar LIBIAMA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+          Text("Configuración, personas, biblioteca de audios y bandeja local", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
           FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -456,7 +597,7 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
           ) {
-            allModules.forEach { mod ->
+            adminModules.forEach { mod ->
               val isCurrent = currentRoute == mod.route
               GelPanel(
                 onClick = { navigateToModule(mod.route) },
@@ -490,7 +631,6 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
       }
     }
 
-    // Full-screen Internal LIBIAMA Call Overlay
     AnimatedVisibility(
       visible = activeCall != null,
       enter = fadeIn(),

@@ -7,12 +7,17 @@ import com.example.data.model.AutomationAction
 import com.example.data.model.AutomationTrigger
 import com.example.data.model.AvailabilityStatus
 import com.example.data.model.CommPreference
+import com.example.data.model.DeliveryState
 import com.example.data.model.EventCategory
 import com.example.data.model.EventSeverity
 import com.example.data.model.FamilyRole
 import com.example.data.model.InternalCallState
+import com.example.data.model.NotificationOrigin
+import com.example.data.model.NotificationPriority
 import com.example.data.model.PresenceState
+import com.example.data.model.ReceptionEpisodeState
 import com.example.data.model.SmsActionType
+import com.example.data.model.VisitorIntent
 
 class LibiamaTypeConverters {
   @TypeConverter fun fromAvailability(v: AvailabilityStatus): String = v.name
@@ -30,8 +35,12 @@ class LibiamaTypeConverters {
   @TypeConverter fun fromAudioCategory(v: AudioClipCategory): String = v.name
   @TypeConverter fun toAudioCategory(v: String): AudioClipCategory = runCatching { AudioClipCategory.valueOf(v) }.getOrDefault(AudioClipCategory.PERSONALIZADOS)
 
-  @TypeConverter fun fromAudioSituation(v: AudioSituation): String = v.name
-  @TypeConverter fun toAudioSituation(v: String): AudioSituation = runCatching { AudioSituation.valueOf(v) }.getOrDefault(AudioSituation.BIENVENIDA_VISITA)
+  @TypeConverter fun fromAudioSituation(v: AudioSituation?): String? = v?.name
+  @TypeConverter fun toAudioSituation(v: String?): AudioSituation? = when (v) {
+    null -> null
+    "BIENVENIDA_VISITA" -> AudioSituation.SALUDO_INICIAL
+    else -> runCatching { AudioSituation.valueOf(v) }.getOrDefault(AudioSituation.SALUDO_INICIAL)
+  }
 
   @TypeConverter fun fromCallState(v: InternalCallState): String = v.name
   @TypeConverter fun toCallState(v: String): InternalCallState = runCatching { InternalCallState.valueOf(v) }.getOrDefault(InternalCallState.FINALIZADA)
@@ -50,4 +59,19 @@ class LibiamaTypeConverters {
 
   @TypeConverter fun fromEventCategory(v: EventCategory): String = v.name
   @TypeConverter fun toEventCategory(v: String): EventCategory = runCatching { EventCategory.valueOf(v) }.getOrDefault(EventCategory.SISTEMA)
+
+  @TypeConverter fun fromEpisodeState(v: ReceptionEpisodeState): String = v.name
+  @TypeConverter fun toEpisodeState(v: String): ReceptionEpisodeState = runCatching { ReceptionEpisodeState.valueOf(v) }.getOrDefault(ReceptionEpisodeState.IDLE)
+
+  @TypeConverter fun fromVisitorIntent(v: VisitorIntent): String = v.name
+  @TypeConverter fun toVisitorIntent(v: String): VisitorIntent = runCatching { VisitorIntent.valueOf(v) }.getOrDefault(VisitorIntent.NO_ENTENDIDO)
+
+  @TypeConverter fun fromNotifOrigin(v: NotificationOrigin): String = v.name
+  @TypeConverter fun toNotifOrigin(v: String): NotificationOrigin = runCatching { NotificationOrigin.valueOf(v) }.getOrDefault(NotificationOrigin.SISTEMA)
+
+  @TypeConverter fun fromNotifPriority(v: NotificationPriority): String = v.name
+  @TypeConverter fun toNotifPriority(v: String): NotificationPriority = runCatching { NotificationPriority.valueOf(v) }.getOrDefault(NotificationPriority.NORMAL)
+
+  @TypeConverter fun fromDeliveryState(v: DeliveryState): String = v.name
+  @TypeConverter fun toDeliveryState(v: String): DeliveryState = runCatching { DeliveryState.valueOf(v) }.getOrDefault(DeliveryState.CREADO)
 }

@@ -3,17 +3,21 @@ package com.example.service
 import android.content.Context
 import android.util.Base64
 import com.example.data.db.AudioClipEntity
+import com.example.data.db.PendingDeviceMessageEntity
 import com.example.data.db.ResidentEntity
-import com.example.data.model.AudioClipCategory
+import com.example.data.db.VisitEpisodeEntity
 import com.example.data.model.AudioOutputRoute
 import com.example.data.model.AudioSituation
 import com.example.data.model.AutomationAction
 import com.example.data.model.AutomationTrigger
 import com.example.data.model.AvailabilityStatus
+import com.example.data.model.DeliveryState
 import com.example.data.model.DeviceRole
 import com.example.data.model.EventCategory
 import com.example.data.model.EventSeverity
 import com.example.data.model.HomeMode
+import com.example.data.model.NotificationOrigin
+import com.example.data.model.NotificationPriority
 import com.example.data.model.PresenceState
 import com.example.data.model.SmsActionType
 import com.example.data.preferences.HubPreferencesRepository
@@ -29,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import java.util.Collections
+import java.util.UUID
 
 class LibiamaHubCoordinator(
   private val context: Context,
@@ -37,6 +43,8 @@ class LibiamaHubCoordinator(
   val capabilities: DeviceCapabilities,
   val security: SecurityAuthManager,
   val knockMonitor: AudioKnockMonitor,
+  val captureCoordinator: AudioCaptureCoordinator,
+  val asrEngine: EmbeddedVoskAsrEngine,
   val voiceEngine: VoicePhraseEngine,
   val speakerEngine: SpeakerProfileEngine,
   val audioEngine: AudioLibraryEngine,
@@ -44,8 +52,18 @@ class LibiamaHubCoordinator(
   val bluetoothManager: BluetoothHubManager,
   val telephony: TelephonySmsController,
   val callManager: LibiamaCallManager
-) {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+) : ReceptionHostBridge {
+
+  val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  val receptionMachine: ReceptionStateMachine = ReceptionStateMachine(
+    repository = repository,
+    prefs = prefs,
+    audioEngine = audioEngine,
+    asrEngine = asrEngine,
+    speakerEngine = speakerEngine,
+    hostBridge = this
+  )
 
   private val _hubServiceRunning = MutableStateFlow(false)
   val hubServiceRunning: StateFlow<Boolean> = _hubServiceRunning.asStateFlow()
@@ -59,6 +77,7 @@ class LibiamaHubCoordinator(
   private val _lastSpeakerMatch = MutableStateFlow<SpeakerMatchResult?>(null)
   val lastSpeakerMatch: StateFlow<SpeakerMatchResult?> = _lastSpeakerMatch.asStateFlow()
 
+  private val firedAutomationKeys = Collections.synchronizedSet(LinkedHashSet<String>())
   private var collectorsStarted = false
   private var reminderJob: Job? = null
 
@@ -66,38 +85,63 @@ class LibiamaHubCoordinator(
     if (collectorsStarted) return
     collectorsStarted = true
 
-    scope.launch(Dispatchers.IO) {
+    callManager.attachWatchdogs(coordinatorScope)
+    LibiamaTelecomBridge.ensurePhoneAccountRegistered(context)
+
+    coordinatorScope.launch(Dispatchers.IO) {
       repository.initializeSystemAssetsIfNeeded()
       val token = prefs.ensureAuthToken()
       val settings = prefs.getOnce()
       knockMonitor.updateSensitivity(settings.knockSensitivity)
+      knockMonitor.updateCooldownSeconds(settings.knockCooldownSeconds)
       audioEngine.applyAudioRoute(settings.audioOutputRoute)
+      if (settings.knockMonitoringEnabled && captureCoordinator.hasRecordPermission()) {
+        captureCoordinator.startMonitoring(coordinatorScope)
+      }
       wifiMesh.startMesh(
-        scope = scope,
+        scope = coordinatorScope,
         nodeName = settings.nodeName,
         isHub = settings.deviceRole == DeviceRole.HUB_J4,
         preferredPort = settings.localPort,
         homeToken = token,
         udpPort = settings.udpAudioPort,
-        ramMb = capabilities.totalRamMb
+        ramMb = capabilities.totalRamMb,
+        supportsVosk = DeviceCapabilityProfiler.isVoskModelValidOnDisk(context)
       )
       bluetoothManager.refreshPairedDevices()
-      bluetoothManager.startRfcommServer(scope)
+      bluetoothManager.startRfcommServer(coordinatorScope)
     }
 
-    scope.launch {
-      knockMonitor.knockEvents.collect { event ->
-        onKnockDetected(event)
+    // Suppress self-triggering whenever LIBIAMA is playing back audio or capturing ASR
+    coordinatorScope.launch {
+      audioEngine.isPlaying.collect { playing ->
+        captureCoordinator.setTriggerSuppression(playing || asrEngine.isListening.value, tailGuardMs = 1200L)
       }
     }
 
-    scope.launch {
+    coordinatorScope.launch {
+      knockMonitor.knockEvents.collect { event ->
+        _lastBannerAlert.value = "Golpe detectado en recepción (${event.knockCount}x)"
+        receptionMachine.onKnockTriggered(coordinatorScope, event)
+      }
+    }
+
+    coordinatorScope.launch {
+      knockMonitor.speechOnsetEvents.collect { event ->
+        if (!audioEngine.isPlaying.value && !asrEngine.isListening.value) {
+          _lastBannerAlert.value = "Voz captada — escuchando tu petición..."
+          receptionMachine.onSpeechTriggered(coordinatorScope, event)
+        }
+      }
+    }
+
+    coordinatorScope.launch {
       wifiMesh.rejectedPackets.collect { reason ->
         repository.logEvent(EventCategory.SISTEMA, EventSeverity.SEGURIDAD, "Paquete LAN bloqueado", reason)
       }
     }
 
-    scope.launch {
+    coordinatorScope.launch {
       wifiMesh.discoveredPeers.collect { peer ->
         repository.upsertDiscoveredDevice(
           name = peer.senderName,
@@ -110,28 +154,42 @@ class LibiamaHubCoordinator(
           udpAudioPort = peer.udpAudioPort,
           isHub = peer.isHub,
           isAuthorized = peer.authenticated,
-          signalStrength = 90
+          signalStrength = 90,
+          batteryPercent = peer.batteryPercent,
+          isCharging = peer.isCharging,
+          supportsVoskOffline = peer.supportsVoskOffline
         )
         reconcilePresenceFromDevice(peer.senderName, peer.senderIp, PresenceState.EN_CASA_WIFI, 92)
         flushPendingMessagesFor(peer.senderIp, peer.senderPort)
       }
     }
 
-    scope.launch {
+    coordinatorScope.launch {
       wifiMesh.incomingPackets.collect { packet ->
         handleIncomingMeshPacket(packet)
       }
     }
 
-    scope.launch {
+    coordinatorScope.launch {
       bluetoothManager.incomingBtMessages.collect { (sender, body) ->
+        val settings = prefs.getOnce()
         repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Mensaje Bluetooth de $sender", body)
         _lastBannerAlert.value = "Bluetooth ($sender): $body"
-        NotificationHelper.postAlert(context, "LIBIAMA Bluetooth — $sender", body)
+        NotificationHelper.dispatchUnified(
+          context = context,
+          repository = repository,
+          origin = NotificationOrigin.BLUETOOTH,
+          priority = NotificationPriority.NORMAL,
+          title = "LIBIAMA Bluetooth — $sender",
+          body = body,
+          targetDeviceName = sender,
+          targetRoute = "actividad",
+          hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+        )
       }
     }
 
-    scope.launch {
+    coordinatorScope.launch {
       bluetoothManager.nearbyDiscovered.collect { peers ->
         peers.forEach { bt ->
           repository.upsertDiscoveredDevice(
@@ -148,6 +206,24 @@ class LibiamaHubCoordinator(
     startReminderAndScheduleLoop()
   }
 
+  /**
+   * Called from foreground UI after startup or permission grant so continuous listening
+   * and the background foreground service activate automatically without manual switches.
+   */
+  fun ensureAutoListeningActive(allowForegroundServiceStart: Boolean = true) {
+    coordinatorScope.launch {
+      val settings = prefs.getOnce()
+      knockMonitor.updateSensitivity(settings.knockSensitivity)
+      knockMonitor.updateCooldownSeconds(settings.knockCooldownSeconds)
+      if (settings.knockMonitoringEnabled && captureCoordinator.hasRecordPermission()) {
+        captureCoordinator.startMonitoring(coordinatorScope)
+        if (allowForegroundServiceStart && !_hubServiceRunning.value) {
+          LibiamaHubService.start(context)
+        }
+      }
+    }
+  }
+
   fun setHubServiceState(running: Boolean) {
     _hubServiceRunning.value = running
   }
@@ -156,23 +232,154 @@ class LibiamaHubCoordinator(
     _lastBannerAlert.value = null
   }
 
+  fun onTrimMemory(level: Int) {
+    asrEngine.onTrimMemory(level)
+  }
+
+  fun respondQuicklyToEpisode(episodeId: String, situation: AudioSituation) {
+    coordinatorScope.launch {
+      receptionMachine.respondWithSituation(episodeId, situation)
+    }
+  }
+
+  override fun hasWifiConnectivity(): Boolean = wifiMesh.hasWifiLanIp()
+
+  override fun isHubBusyWithCall(): Boolean = callManager.activeCall.value != null
+
+  override suspend fun dispatchEpisodeNotification(
+    origin: NotificationOrigin,
+    priority: NotificationPriority,
+    title: String,
+    body: String,
+    sensitiveBody: String,
+    targetResident: ResidentEntity?,
+    episodeId: String,
+    startInternalCallIfOnline: Boolean
+  ): DeliveryState {
+    val settings = prefs.getOnce()
+    val savedNotif = NotificationHelper.dispatchUnified(
+      context = context,
+      repository = repository,
+      origin = origin,
+      priority = priority,
+      title = title,
+      body = body,
+      sensitiveBody = sensitiveBody,
+      targetResidentId = targetResident?.id,
+      targetDeviceName = targetResident?.linkedDeviceName.orEmpty(),
+      episodeId = episodeId,
+      targetRoute = "recepcion",
+      hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+    )
+    _lastBannerAlert.value = title
+
+    // Deliver via LAN or queue for target resident device (or all authorized companion devices)
+    val devices = repository.getAllDevicesOnce().filter { !it.isHub && it.isAuthorized }
+    val matchingDevices = if (targetResident != null &&
+      (targetResident.linkedDeviceName.isNotBlank() || targetResident.linkedDeviceAddress.isNotBlank())
+    ) {
+      devices.filter {
+        (targetResident.linkedDeviceName.isNotBlank() && it.deviceName.contains(targetResident.linkedDeviceName, ignoreCase = true)) ||
+          (targetResident.linkedDeviceAddress.isNotBlank() && it.ipAddress == targetResident.linkedDeviceAddress)
+      }.ifEmpty { devices }
+    } else {
+      devices
+    }
+
+    var sentCount = 0
+    for (dev in matchingDevices) {
+      if (dev.ipAddress.isNotBlank() && dev.port > 0) {
+        val ok = wifiMesh.sendPacket(
+          targetIp = dev.ipAddress,
+          targetPort = dev.port,
+          type = "ALERT",
+          title = title,
+          body = sensitiveBody,
+          episodeId = episodeId,
+          messageUuid = savedNotif.eventUuid
+        )
+        if (ok) {
+          sentCount++
+        } else {
+          repository.enqueuePendingMessage(
+            PendingDeviceMessageEntity(
+              messageUuid = savedNotif.eventUuid,
+              episodeId = episodeId,
+              targetDeviceName = dev.deviceName,
+              targetIp = dev.ipAddress,
+              targetPort = dev.port,
+              packetType = "ALERT",
+              title = title,
+              body = sensitiveBody
+            )
+          )
+        }
+      }
+    }
+
+    if (startInternalCallIfOnline && targetResident != null) {
+      callManager.startInternalCall(
+        scope = coordinatorScope,
+        resident = targetResident,
+        visitorName = receptionMachine.currentEpisode.value?.visitorName ?: "Visitante en puerta",
+        reason = body,
+        localUdpPort = settings.udpAudioPort,
+        episodeId = episodeId
+      )
+    }
+
+    val state = when {
+      sentCount > 0 -> DeliveryState.ENVIADO_LAN
+      !wifiMesh.hasWifiLanIp() -> DeliveryState.FALLIDO
+      else -> savedNotif.deliveryState
+    }
+    repository.updateNotificationDeliveryByUuid(savedNotif.eventUuid, state)
+    return state
+  }
+
+  override suspend fun onEpisodeAutomationEvent(trigger: AutomationTrigger, episode: VisitEpisodeEntity) {
+    val rules = repository.getEnabledAutomationsOnce().filter { it.trigger == trigger }
+    for (rule in rules) {
+      val dedupKey = "${episode.episodeId}_${rule.id}"
+      if (!firedAutomationKeys.add(dedupKey)) continue
+      if (firedAutomationKeys.size > 500) {
+        val it = firedAutomationKeys.iterator()
+        if (it.hasNext()) { it.next(); it.remove() }
+      }
+      executeAutomationRule(rule, episode.episodeId)
+    }
+  }
+
   private fun startReminderAndScheduleLoop() {
     reminderJob?.cancel()
-    reminderJob = scope.launch(Dispatchers.IO) {
+    reminderJob = coordinatorScope.launch(Dispatchers.IO) {
       while (isActive) {
         val cal = Calendar.getInstance()
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
         val dayOfYear = cal.get(Calendar.DAY_OF_YEAR)
+        val settings = prefs.getOnce()
 
         val activeReminders = repository.getActiveRemindersOnce()
         for (rem in activeReminders) {
           if (rem.hour == hour && rem.minute == minute && rem.lastTriggeredDay != dayOfYear) {
             repository.updateReminder(rem.copy(lastTriggeredDay = dayOfYear))
             val clip = rem.audioClipId?.let { repository.getAudioClip(it) }
-              ?: repository.resolveAudioForSituation(AudioSituation.BIENVENIDA_VISITA, prefs.getOnce().audioSelectionMode)
+              ?: repository.resolveSpokenHumanAudio(AudioSituation.SALUDO_INICIAL, settings.audioSelectionMode)
             if (clip != null) audioEngine.playClip(clip)
-            NotificationHelper.postAlert(context, "Recordatorio: ${rem.title}", rem.detail)
+
+            NotificationHelper.dispatchUnified(
+              context = context,
+              repository = repository,
+              origin = NotificationOrigin.AUTOMATIZACION,
+              priority = NotificationPriority.ALTA,
+              title = "Recordatorio: ${rem.title}",
+              body = rem.detail,
+              targetDeviceName = rem.targetDeviceName,
+              targetRoute = "actividad",
+              channelOverride = NotificationHelper.CHANNEL_REMINDERS,
+              hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+            )
             repository.logEvent(EventCategory.AUTOMATIZACION, EventSeverity.INFO, "Recordatorio activado: ${rem.title}", rem.detail)
             broadcastLocalAlert("Recordatorio: ${rem.title}", rem.detail)
           }
@@ -182,52 +389,36 @@ class LibiamaHubCoordinator(
     }
   }
 
-  private suspend fun onKnockDetected(event: KnockEvent) {
-    val settings = prefs.getOnce()
-    val pct = (event.peakLevel * 100).toInt()
-    val title = "Golpe detectado en recepción (${event.knockCount}x)"
-    val detail = "Intensidad acústica $pct%. Evaluando respuestas grabadas."
-    repository.logEvent(EventCategory.RECEPCION, EventSeverity.ALERTA, title, detail)
-    _lastBannerAlert.value = title
-    NotificationHelper.postAlert(context, "LIBIAMA — Visita en recepción", detail)
-
-    val situation = if (settings.homeMode == HomeMode.NOCTURNO) AudioSituation.NOCTURNO else AudioSituation.BIENVENIDA_VISITA
-    val clip = repository.resolveAudioForSituation(situation, settings.audioSelectionMode)
-    if (clip != null) audioEngine.playClip(clip)
-
-    broadcastLocalAlert(title, detail)
-    runAutomations(AutomationTrigger.VISITA_DETECTADA, "")
-  }
-
-  suspend fun evaluateVoiceTranscript(transcript: String, speakerSample: AcousticFeatureVector? = null): PhraseMatchResult {
+  /**
+   * Diagnostic / manual NLU + MFCC test method that evaluates a transcript and updates diagnostic flows
+   * as well as feeding ReceptionStateMachine when called from Diagnóstico y Pruebas.
+   */
+  suspend fun evaluateVoiceTranscript(
+    transcript: String,
+    speakerSample: MfccAcousticSample? = null,
+    alsoRunStateMachine: Boolean = false
+  ): PhraseMatchResult {
     val settings = prefs.getOnce()
     val phrases = repository.getEnabledPhrases()
     val residents = repository.getAllResidentsOnce()
     val match = voiceEngine.matchTranscript(transcript, phrases, residents)
     _lastRecognizedMatch.value = match
 
-    if (speakerSample != null) {
+    if (speakerSample != null && settings.experimentalSpeakerIdEnabled) {
       val profiles = repository.getVoiceProfilesOnce()
-      val speakerRes = speakerEngine.identifySpeaker(speakerSample, profiles)
-      _lastSpeakerMatch.value = speakerRes
+      _lastSpeakerMatch.value = speakerEngine.identifyExperimentalSpeaker(speakerSample, profiles, featureEnabled = true)
     }
 
-    val summary = buildString {
-      append("Intención: ${match.detectedIntent}")
-      match.matchedResident?.let { append(" • Persona: ${it.name}") }
-      append(" • Texto: \"$transcript\"")
+    repository.logEvent(
+      EventCategory.VOZ,
+      EventSeverity.INFO,
+      "Diagnóstico de frase analizado",
+      "Intención: ${match.detectedIntent} • Texto: \"$transcript\""
+    )
+
+    if (alsoRunStateMachine) {
+      receptionMachine.submitManualVisitorTranscript(coordinatorScope, transcript, "Prueba diagnóstica manual")
     }
-    repository.logEvent(EventCategory.VOZ, EventSeverity.INFO, "Voz analizada en recepción", summary)
-
-    val situation = if (settings.homeMode == HomeMode.NOCTURNO) AudioSituation.NOCTURNO else match.suggestedSituation
-    val clip = repository.resolveAudioForSituation(situation, settings.audioSelectionMode)
-    if (clip != null) audioEngine.playClip(clip)
-
-    match.matchedResident?.let { res ->
-      broadcastLocalAlert("Visita solicita a ${res.name}", "Motivo detectado: ${match.detectedIntent}")
-      runAutomations(AutomationTrigger.VISITA_DETECTADA, res.name)
-    }
-
     return match
   }
 
@@ -275,15 +466,33 @@ class LibiamaHubCoordinator(
       when (matchedRule.actionType) {
         SmsActionType.PLAY_SITUATION_AUDIO -> {
           val clip = matchedRule.audioClipId?.let { repository.getAudioClip(it) }
-            ?: repository.resolveAudioForSituation(AudioSituation.ESPERA_RESPUESTA, settings.audioSelectionMode)
+            ?: repository.resolveSpokenHumanAudio(AudioSituation.ESPERA_RESPUESTA, settings.audioSelectionMode)
           if (clip != null) audioEngine.playClip(clip)
         }
         SmsActionType.NOTIFY_DEVICES -> {
-          NotificationHelper.postAlert(context, "Código SMS ${matchedRule.code}", matchedRule.messagePayload)
+          NotificationHelper.dispatchUnified(
+            context = context,
+            repository = repository,
+            origin = NotificationOrigin.SMS,
+            priority = NotificationPriority.ALTA,
+            title = "Código SMS ${matchedRule.code}",
+            body = matchedRule.messagePayload,
+            targetRoute = "actividad",
+            hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+          )
           broadcastLocalAlert("SMS ${matchedRule.code} ($sender)", matchedRule.messagePayload)
         }
         SmsActionType.OPEN_INTERCOM -> {
-          NotificationHelper.postAlert(context, "Solicitud de llamada interna", "Código ${matchedRule.code} recibido de $sender")
+          NotificationHelper.dispatchUnified(
+            context = context,
+            repository = repository,
+            origin = NotificationOrigin.SMS,
+            priority = NotificationPriority.URGENTE,
+            title = "Solicitud de llamada interna",
+            body = "Código ${matchedRule.code} recibido de $sender",
+            targetRoute = "comunicacion",
+            hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+          )
           broadcastLocalAlert("Solicitud llamada interna", "Remitente SMS: $sender")
         }
         SmsActionType.UPDATE_AVAILABILITY -> {
@@ -292,14 +501,26 @@ class LibiamaHubCoordinator(
           }
         }
       }
+      runAutomations(AutomationTrigger.CODIGO_SMS_RECIBIDO, matchedRule.code)
     } else {
       repository.logEvent(EventCategory.SMS, EventSeverity.INFO, "SMS recibido de $sender", body)
       _lastBannerAlert.value = "SMS recibido de $sender"
-      NotificationHelper.postAlert(context, "SMS recibido en centro", "$sender: $body")
+      NotificationHelper.dispatchUnified(
+        context = context,
+        repository = repository,
+        origin = NotificationOrigin.SMS,
+        priority = NotificationPriority.NORMAL,
+        title = "SMS recibido en centro",
+        body = "Nuevo mensaje recibido de $sender",
+        sensitiveBody = "$sender: $body",
+        targetRoute = "actividad",
+        hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+      )
     }
   }
 
   private suspend fun handleIncomingMeshPacket(packet: LocalMeshPacket) {
+    val settings = prefs.getOnce()
     repository.upsertDiscoveredDevice(
       name = packet.senderName,
       model = packet.senderModel,
@@ -311,14 +532,41 @@ class LibiamaHubCoordinator(
       udpAudioPort = packet.udpAudioPort,
       isHub = packet.isHub,
       isAuthorized = packet.authenticated,
-      signalStrength = 92
+      signalStrength = 92,
+      batteryPercent = packet.batteryPercent,
+      isCharging = packet.isCharging,
+      supportsVoskOffline = packet.supportsVoskOffline
     )
     reconcilePresenceFromDevice(packet.senderName, packet.senderIp, PresenceState.EN_CASA_WIFI, 94)
     flushPendingMessagesFor(packet.senderIp, packet.senderPort)
 
     when (packet.type) {
-      "CALL_INVITE", "CALL_RINGING", "CALL_ACCEPT", "CALL_REJECT", "CALL_END", "CALL_PLAY_AUDIO" -> {
-        callManager.handleIncomingSignaling(scope, packet, prefs.getOnce().udpAudioPort)
+      "CALL_INVITE", "CALL_RINGING", "CALL_ACCEPT", "CALL_REJECT", "CALL_END", "CALL_REBIND", "CALL_PLAY_AUDIO" -> {
+        callManager.handleIncomingSignaling(coordinatorScope, packet, settings.udpAudioPort)
+      }
+      "ACK_ALERT" -> {
+        if (packet.messageUuid.isNotBlank()) {
+          repository.updateNotificationDeliveryByUuid(packet.messageUuid, DeliveryState.RECIBIDO_DISPOSITIVO)
+        }
+      }
+      "AUDIO_CLIP_SHARE" -> {
+        val bytes = packet.audioBase64?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
+        val savedPath = bytes?.let { audioEngine.saveIncomingAudioBytes(it, "shared_clip") }
+        val situation = runCatching { AudioSituation.valueOf(packet.situationName) }.getOrDefault(AudioSituation.SALUDO_INICIAL)
+        if (savedPath != null) {
+          repository.saveAudioClip(
+            AudioClipEntity(
+              title = packet.title.ifBlank { "Audio compartido (${situation.label})" },
+              category = situation.defaultCategory,
+              situation = situation,
+              filePath = savedPath,
+              isHumanRecording = true,
+              durationSeconds = 3
+            )
+          )
+          repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Audio humano sincronizado de ${packet.senderName}", "${situation.label} • ${packet.title}")
+          _lastBannerAlert.value = "Audio sincronizado: ${packet.title}"
+        }
       }
       "INTERCOM_AUDIO" -> {
         val bytes = packet.audioBase64?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
@@ -327,10 +575,11 @@ class LibiamaHubCoordinator(
           audioEngine.playFile(savedPath, "Audio de ${packet.senderName}")
           repository.saveAudioClip(
             AudioClipEntity(
-              title = "Audio recibido de ${packet.senderName}",
-              category = AudioClipCategory.PERSONALIZADOS,
-              situation = AudioSituation.BIENVENIDA_VISITA,
+              title = "Nota recibida de ${packet.senderName}",
+              category = AudioSituation.SALUDO_INICIAL.defaultCategory,
+              situation = AudioSituation.SALUDO_INICIAL,
               filePath = savedPath,
+              isHumanRecording = true,
               durationSeconds = 3
             )
           )
@@ -339,20 +588,79 @@ class LibiamaHubCoordinator(
         _lastBannerAlert.value = "Audio recibido de ${packet.senderName}"
       }
       "COMMAND", "CHAT", "ALERT" -> {
-        repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "${packet.senderName}: ${packet.title}", packet.body)
+        repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "${packet.senderName}: ${packet.title}", packet.body, packet.episodeId)
         _lastBannerAlert.value = "${packet.senderName}: ${packet.title}"
-        NotificationHelper.postAlert(context, "${packet.senderName} — ${packet.title}", packet.body)
+        NotificationHelper.dispatchUnified(
+          context = context,
+          repository = repository,
+          origin = NotificationOrigin.WIFI,
+          priority = NotificationPriority.ALTA,
+          title = "${packet.senderName} — ${packet.title}",
+          body = packet.body,
+          sensitiveBody = packet.body,
+          targetDeviceName = packet.senderName,
+          episodeId = packet.episodeId,
+          targetRoute = if (packet.episodeId.isNotBlank()) "recepcion" else "actividad",
+          hideDetailsOnLockscreen = settings.lockScreenPrivacyHideDetails
+        )
+        if (packet.messageUuid.isNotBlank() && packet.senderIp.isNotBlank() && packet.senderPort > 0) {
+          wifiMesh.sendPacket(
+            targetIp = packet.senderIp,
+            targetPort = packet.senderPort,
+            type = "ACK_ALERT",
+            title = "Recibido",
+            body = "Confirmado en ${settings.nodeName}",
+            messageUuid = packet.messageUuid
+          )
+        }
       }
     }
+  }
+
+  suspend fun shareHumanClipsToAuthorizedDevices(): Pair<Int, Int> {
+    val clips = repository.getAllAudioClipsOnce().filter { it.isHumanRecording && !it.filePath.isNullOrBlank() }
+    val peers = repository.getAllDevicesOnce().filter { it.isAuthorized && it.ipAddress.isNotBlank() && it.ipAddress != wifiMesh.localIp.value }
+    if (clips.isEmpty() || peers.isEmpty()) return 0 to 0
+
+    var sentTotal = 0
+    for (peer in peers) {
+      for (clip in clips) {
+        val ok = wifiMesh.sendPacket(
+          targetIp = peer.ipAddress,
+          targetPort = peer.port,
+          type = "AUDIO_CLIP_SHARE",
+          title = clip.title,
+          body = clip.situation.suggestedScript,
+          situationName = clip.situation.name,
+          audioFilePath = clip.filePath
+        )
+        if (ok) sentTotal++
+      }
+    }
+    repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Audios humanos compartidos", "$sentTotal envíos completados hacia ${peers.size} dispositivo(s).")
+    return sentTotal to peers.size
   }
 
   private suspend fun flushPendingMessagesFor(ip: String, port: Int) {
     val pending = repository.getPendingMessagesOnce().filter { it.targetIp == ip }
     for (msg in pending) {
-      val ok = wifiMesh.sendPacket(ip, port, msg.packetType, msg.title, msg.body)
+      val ok = wifiMesh.sendPacket(
+        targetIp = ip,
+        targetPort = port,
+        type = msg.packetType,
+        title = msg.title,
+        body = msg.body,
+        episodeId = msg.episodeId,
+        messageUuid = msg.messageUuid
+      )
       if (ok) {
         repository.markPendingDelivered(msg.id)
-        repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Aviso pendiente entregado", "Enviado a ${msg.targetDeviceName}: ${msg.title}")
+        if (msg.messageUuid.isNotBlank()) {
+          repository.updateNotificationDeliveryByUuid(msg.messageUuid, DeliveryState.ENVIADO_LAN)
+        }
+        repository.logEvent(EventCategory.RED_LOCAL, EventSeverity.INFO, "Aviso pendiente entregado", "Enviado a ${msg.targetDeviceName}: ${msg.title}", msg.episodeId)
+      } else {
+        repository.incrementPendingRetry(msg)
       }
     }
   }
@@ -384,7 +692,8 @@ class LibiamaHubCoordinator(
           delivered++
         } else {
           repository.enqueuePendingMessage(
-            com.example.data.db.PendingDeviceMessageEntity(
+            PendingDeviceMessageEntity(
+              messageUuid = UUID.randomUUID().toString().take(12),
               targetDeviceName = dev.deviceName,
               targetIp = dev.ipAddress,
               targetPort = dev.port,
@@ -404,7 +713,8 @@ class LibiamaHubCoordinator(
 
   suspend fun startInternalCallToResident(resident: ResidentEntity, visitorName: String, reason: String) {
     val settings = prefs.getOnce()
-    callManager.startInternalCall(scope, resident, visitorName, reason, settings.udpAudioPort)
+    val epId = receptionMachine.currentEpisode.value?.episodeId ?: ""
+    callManager.startInternalCall(coordinatorScope, resident, visitorName, reason, settings.udpAudioPort, epId)
   }
 
   suspend fun setHomeMode(mode: HomeMode) {
@@ -414,40 +724,51 @@ class LibiamaHubCoordinator(
       HomeMode.NOCTURNO -> AutomationTrigger.MODO_NOCTURNO
       HomeMode.AUSENTE -> AutomationTrigger.MODO_AUSENTE
       HomeMode.EN_CASA -> AutomationTrigger.MODO_EN_CASA
+      HomeMode.PERSONALIZADO -> AutomationTrigger.MODO_PERSONALIZADO
     }
     runAutomations(trig, mode.label)
   }
 
   suspend fun runAutomations(trigger: AutomationTrigger, param: String) {
-    val settings = prefs.getOnce()
     val rules = repository.getEnabledAutomationsOnce().filter { it.trigger == trigger }
     for (rule in rules) {
-      repository.incrementAutomationCount(rule.id)
-      when (rule.action) {
-        AutomationAction.REPRODUCIR_AUDIO -> {
-          val clip = rule.audioClipId?.let { repository.getAudioClip(it) }
-            ?: repository.resolveAudioForSituation(AudioSituation.BIENVENIDA_VISITA, settings.audioSelectionMode)
-          if (clip != null) audioEngine.playClip(clip)
-        }
-        AutomationAction.INICIAR_LLAMADA_INTERNA -> {
-          val res = repository.getAllResidentsOnce().firstOrNull { it.availability == AvailabilityStatus.DISPONIBLE }
-          if (res != null) startInternalCallToResident(res, "Recepción", rule.actionParam.ifBlank { rule.name })
-        }
-        AutomationAction.NOTIFICAR_DISPOSITIVOS -> broadcastLocalAlert(rule.name, rule.actionParam)
-        AutomationAction.ENVIAR_SENAL_SMS -> {
-          val res = repository.getAllResidentsOnce().firstOrNull { it.phoneNumber.isNotBlank() }
-          if (res != null) telephony.sendSmsOrFallback(res.phoneNumber, "LIBIAMA (${rule.name}): ${rule.actionParam}")
-        }
-        AutomationAction.CAMBIAR_MODO_HOGAR -> {
-          val mode = runCatching { HomeMode.valueOf(rule.actionParam) }.getOrNull() ?: HomeMode.NOCTURNO
-          prefs.setHomeMode(mode)
-        }
-        AutomationAction.ENRUNAR_ALTAVOZ_BT -> {
-          prefs.setAudioOutputRoute(AudioOutputRoute.BLUETOOTH_SPEAKER)
-          audioEngine.applyAudioRoute(AudioOutputRoute.BLUETOOTH_SPEAKER)
-        }
-      }
-      repository.logEvent(EventCategory.AUTOMATIZACION, EventSeverity.INFO, "Regla ejecutada: ${rule.name}", "${rule.trigger.label} -> ${rule.action.label}")
+      executeAutomationRule(rule, "")
     }
+  }
+
+  private suspend fun executeAutomationRule(rule: com.example.data.db.AutomationRuleEntity, episodeId: String) {
+    val settings = prefs.getOnce()
+    repository.incrementAutomationCount(rule.id)
+    when (rule.action) {
+      AutomationAction.REPRODUCIR_AUDIO -> {
+        val clip = rule.audioClipId?.let { repository.getAudioClip(it) }
+          ?: repository.resolveSpokenHumanAudio(AudioSituation.SALUDO_INICIAL, settings.audioSelectionMode)
+        if (clip != null) audioEngine.playClip(clip)
+      }
+      AutomationAction.INICIAR_LLAMADA_INTERNA -> {
+        val res = repository.getAllResidentsOnce().firstOrNull { it.availability == AvailabilityStatus.DISPONIBLE }
+        if (res != null) startInternalCallToResident(res, "Recepción", rule.actionParam.ifBlank { rule.name })
+      }
+      AutomationAction.NOTIFICAR_DISPOSITIVOS -> broadcastLocalAlert(rule.name, rule.actionParam)
+      AutomationAction.ENVIAR_SENAL_SMS -> {
+        val res = repository.getAllResidentsOnce().firstOrNull { it.phoneNumber.isNotBlank() }
+        if (res != null) telephony.sendSmsOrFallback(res.phoneNumber, "LIBIAMA (${rule.name}): ${rule.actionParam}")
+      }
+      AutomationAction.CAMBIAR_MODO_HOGAR -> {
+        val mode = runCatching { HomeMode.valueOf(rule.actionParam) }.getOrNull() ?: HomeMode.NOCTURNO
+        prefs.setHomeMode(mode)
+      }
+      AutomationAction.ENRUNAR_ALTAVOZ_BT -> {
+        prefs.setAudioOutputRoute(AudioOutputRoute.BLUETOOTH_SPEAKER)
+        audioEngine.applyAudioRoute(AudioOutputRoute.BLUETOOTH_SPEAKER)
+      }
+    }
+    repository.logEvent(
+      EventCategory.AUTOMATIZACION,
+      EventSeverity.INFO,
+      "Regla ejecutada: ${rule.name}",
+      "${rule.trigger.label} -> ${rule.action.label}",
+      episodeId
+    )
   }
 }

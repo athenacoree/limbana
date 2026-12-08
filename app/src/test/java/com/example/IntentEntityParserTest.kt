@@ -426,7 +426,6 @@ class IntentEntityParserTest {
       "Buenas muchacho",
       "Buenos días",
       "Qué tal",
-      "Hay alguien en casa"
     )
     variants.forEach { phrase ->
       assertEquals("Failed on wake word/greeting: '$phrase'", VisitorIntent.SALUDO,

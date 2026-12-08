@@ -110,7 +110,7 @@ class EmbeddedVoskAsrEngine(
   ) {
     stopListening()
     abortRequested.set(false)
-    val boundedTimeout = timeoutSeconds.coerceIn(15, 90)
+    val boundedTimeout = timeoutSeconds.coerceIn(30, 90)
     _listenTotalSeconds.value = boundedTimeout
     _listenRemainingSeconds.value = boundedTimeout
     _voiceEnergyDetectedInWindow.value = false

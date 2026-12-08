@@ -48,12 +48,15 @@ data class AsrCaptureResult(
 )
 
 /**
- * Offline-first ASR engine tailored for low-RAM Galaxy J4 (on-demand Vosk load/unload + RAM guard)
- * and companion Android devices. Cascades through:
- * 1) Embedded Vosk (if installed + RAM safe)
- * 2) Android 12+ On-Device SpeechRecognizer
- * 3) Android SpeechRecognizer with EXTRA_PREFER_OFFLINE (for Android 8-11 & Galaxy J4)
- * 4) Real timed acoustic VAD wait window (never aborts in 0ms without listening)
+ * Android-first ASR engine for the Galaxy J4 and companion phones.
+ * Priority:
+ * 1) Android on-device SpeechRecognizer when API 31+ and Spanish offline support are available.
+ * 2) The installed Android SpeechRecognizer service (offline capability is never assumed).
+ * 3) Embedded Vosk on demand only when Android recognition is unavailable and RAM is sufficient.
+ * 4) Acoustic VAD fallback with an honest status when no text engine can run.
+ *
+ * Each turn ends after the recognizer detects a natural pause. The duration is a safety ceiling,
+ * not a ten-second countdown; ReceptionStateMachine starts the next turn when the dialogue needs it.
  */
 class EmbeddedVoskAsrEngine(
   private val context: Context,
@@ -71,7 +74,7 @@ class EmbeddedVoskAsrEngine(
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
-  private val _listenTotalSeconds = MutableStateFlow(10)
+  private val _listenTotalSeconds = MutableStateFlow(45)
   val listenTotalSeconds: StateFlow<Int> = _listenTotalSeconds.asStateFlow()
 
   private val _listenRemainingSeconds = MutableStateFlow(0)
@@ -100,14 +103,14 @@ class EmbeddedVoskAsrEngine(
 
   fun startListeningWindow(
     scope: CoroutineScope,
-    timeoutSeconds: Int = 10,
+    timeoutSeconds: Int = 45,
     preferLightweight: Boolean = false,
     onPartial: (String) -> Unit = {},
     onCompleted: (AsrCaptureResult) -> Unit
   ) {
     stopListening()
     abortRequested.set(false)
-    val boundedTimeout = timeoutSeconds.coerceIn(5, 18)
+    val boundedTimeout = timeoutSeconds.coerceIn(15, 90)
     _listenTotalSeconds.value = boundedTimeout
     _listenRemainingSeconds.value = boundedTimeout
     _voiceEnergyDetectedInWindow.value = false
@@ -134,14 +137,9 @@ class EmbeddedVoskAsrEngine(
     val (voskOk, _) = DeviceCapabilityProfiler.canLoadVoskSafely(context)
     val caps = DeviceCapabilityProfiler.inspect(context)
 
-    if (!preferLightweight && voskOk) {
-      runVoskWindow(scope, boundedTimeout, onPartial) { res ->
-        _lastCompletedResult.value = res
-        onCompleted(res)
-      }
-      return
-    }
-
+    // Android is the normal first choice. On API 31+ prefer its on-device service only
+    // when the platform reports that it exists; this still does not prove that Spanish
+    // is installed, so errors fall back cleanly below.
     if (!preferLightweight && caps.hasAndroid12OnDeviceSpeech && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       runSystemSpeechWindow(
         scope = scope,
@@ -156,6 +154,7 @@ class EmbeddedVoskAsrEngine(
       return
     }
 
+    // Use the ordinary Android recognizer before loading any native Vosk model.
     if (!preferLightweight && caps.hasSystemSpeechService) {
       runSystemSpeechWindow(
         scope = scope,
@@ -167,6 +166,15 @@ class EmbeddedVoskAsrEngine(
           onCompleted(res)
         }
       )
+      return
+    }
+
+    // Vosk is an optional on-demand fallback, guarded by available RAM.
+    if (!preferLightweight && voskOk) {
+      runVoskWindow(scope, boundedTimeout, onPartial) { res ->
+        _lastCompletedResult.value = res
+        onCompleted(res)
+      }
       return
     }
 
@@ -256,10 +264,10 @@ class EmbeddedVoskAsrEngine(
           _statusNote.value = if (_voiceEnergyDetectedInWindow.value) {
             "Voz detectada • escuchando (${remSec}s)"
           } else {
-            "Escuchando ahora... habla (${remSec}s)"
+            "Esperando voz (límite de seguridad ${remSec}s)"
           }
           val silenceMs = now - lastSpeechActivity
-          if (finalTranscript.isNotBlank() && silenceMs >= 1650L) break
+          if (finalTranscript.isNotBlank() && silenceMs >= 2600L) break
           delay(160L)
         }
 
@@ -334,7 +342,7 @@ class EmbeddedVoskAsrEngine(
     _isListening.value = true
     _partialTranscript.value = ""
     _listenRemainingSeconds.value = timeoutSeconds
-    _statusNote.value = "Escuchando ahora... habla (${timeoutSeconds}s)"
+    _statusNote.value = "Escuchando conversación... el turno termina tras una pausa natural (máximo de seguridad ${timeoutSeconds}s)"
 
     // Release AudioRecord cleanly so Android SpeechRecognizer gets exclusive microphone access
     captureCoordinator.pauseForExternalSpeechRecognizer()
@@ -388,11 +396,11 @@ class EmbeddedVoskAsrEngine(
       systemSpeechRecognizer = sr
       sr.setRecognitionListener(object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-          _statusNote.value = "Micrófono listo • habla ahora (${_listenRemainingSeconds.value}s)"
+          _statusNote.value = "Micrófono listo • puedes hablar"
         }
         override fun onBeginningOfSpeech() {
           _voiceEnergyDetectedInWindow.value = true
-          _statusNote.value = "¡Voz detectada! Escuchando (${_listenRemainingSeconds.value}s)..."
+          _statusNote.value = "Voz detectada • continúa hablando"
         }
         override fun onRmsChanged(rmsdB: Float) {
           if (rmsdB > 4.5f) {
@@ -453,12 +461,12 @@ class EmbeddedVoskAsrEngine(
 
       val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es")
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es")
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1900L)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
       }
       runCatching { sr.startListening(intent) }.onFailure {
         finished = true
@@ -473,7 +481,7 @@ class EmbeddedVoskAsrEngine(
         if (_partialTranscript.value.isNotBlank()) {
           _statusNote.value = "Captando \"${_partialTranscript.value}\" (${remSec}s)"
         } else if (_voiceEnergyDetectedInWindow.value) {
-          _statusNote.value = "¡Voz detectada! Sigue hablando (${remSec}s)"
+          _statusNote.value = "Voz detectada • continúa hablando (límite de seguridad ${remSec}s)"
         } else {
           _statusNote.value = "Escuchando ahora... habla (${remSec}s)"
         }

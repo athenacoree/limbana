@@ -41,7 +41,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -102,17 +101,14 @@ fun ReceptionScreen(
 
   val hasMicPermission by viewModel.hasMicPermission.collectAsStateWithLifecycle()
   val isVoiceListening by viewModel.isVoiceListening.collectAsStateWithLifecycle()
-  val listenTotalSeconds by viewModel.listenTotalSeconds.collectAsStateWithLifecycle()
-  val listenRemainingSeconds by viewModel.listenRemainingSeconds.collectAsStateWithLifecycle()
   val voiceDetectedInWindow by viewModel.voiceEnergyDetectedInWindow.collectAsStateWithLifecycle()
-  val voiceStatus by viewModel.voiceStatusNote.collectAsStateWithLifecycle()
-  val asrMode by viewModel.asrEngineMode.collectAsStateWithLifecycle()
   val partialText by viewModel.partialTranscript.collectAsStateWithLifecycle()
   val residents by viewModel.residents.collectAsStateWithLifecycle()
   val messages by viewModel.visitorMessages.collectAsStateWithLifecycle()
   val isRecording by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
 
   var showManualEntryDialog by remember { mutableStateOf(false) }
+  var showAdvancedAudioSettings by remember { mutableStateOf(false) }
   var consentChecked by remember { mutableStateOf(false) }
   var recordedAudioPath by remember { mutableStateOf<String?>(null) }
   var recordedDuration by remember { mutableIntStateOf(0) }
@@ -192,7 +188,7 @@ fun ReceptionScreen(
               Text("Recepción Automática", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
               Text(
                 when {
-                  isVoiceListening -> "Escuchando petición (${listenRemainingSeconds}s restantes)"
+                  isVoiceListening -> "Escuchando conversación… puedes hablar con naturalidad"
                   isMonitoring -> "Escucha continua activa (habla o toca la puerta)"
                   else -> "Micrófono en reposo"
                 },
@@ -215,33 +211,41 @@ fun ReceptionScreen(
         Spacer(modifier = Modifier.height(10.dp))
         LiveWaveformStrip(bars = waveform, isActive = isMonitoring || isVoiceListening)
 
-        if (isVoiceListening) {
-          Spacer(modifier = Modifier.height(8.dp))
-          val denom = listenTotalSeconds.coerceAtLeast(1).toFloat()
-          LinearProgressIndicator(
-            progress = { (listenRemainingSeconds / denom).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(6.dp)
-          )
-        }
-
         if (!knockError.isNullOrBlank()) {
           Spacer(modifier = Modifier.height(6.dp))
           Text(knockError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          Text("Sensibilidad ante golpes", style = MaterialTheme.typography.labelMedium)
-          Text("${(settings.knockSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        }
-        Slider(
-          value = settings.knockSensitivity,
-          onValueChange = { viewModel.setKnockSensitivity(it) },
-          valueRange = 0.15f..1.0f
+        Text(
+          "Detecta golpes y saludos, responde con audios y espera a que la persona termine de hablar.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        TextButton(onClick = { showAdvancedAudioSettings = !showAdvancedAudioSettings }) {
+          Text(if (showAdvancedAudioSettings) "Ocultar ajustes de detección" else "Ajustar detección de golpes")
+        }
+        if (showAdvancedAudioSettings) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Sensibilidad", style = MaterialTheme.typography.labelMedium)
+            Text("${(settings.knockSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+          }
+          Slider(
+            value = settings.knockSensitivity,
+            onValueChange = { viewModel.setKnockSensitivity(it) },
+            valueRange = 0.15f..1.0f
+          )
+        }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          StatusPill(label = "${asrMode.label} • $voiceStatus", color = MaterialTheme.colorScheme.secondary)
+          StatusPill(
+            label = when {
+              isVoiceListening -> "Conversación activa"
+              isMonitoring -> "Recepción preparada"
+              else -> "Recepción pausada"
+            },
+            color = MaterialTheme.colorScheme.secondary
+          )
           if (isVadActive || voiceDetectedInWindow) {
             StatusPill(label = "¡Voz detectada!", color = ext.onlineAccent)
           }
@@ -313,7 +317,7 @@ fun ReceptionScreen(
           )
           Spacer(modifier = Modifier.height(10.dp))
           GelFloatingButton(
-            text = if (isVoiceListening) "Escuchando (${listenRemainingSeconds}s)..." else "Atender Visita / Escuchar",
+            text = if (isVoiceListening) "Escuchando conversación…" else "Atender visita",
             icon = Icons.Rounded.Mic,
             enabled = !isVoiceListening,
             onClick = { runWithMic("voice") { viewModel.startManualListeningForEpisode() } },

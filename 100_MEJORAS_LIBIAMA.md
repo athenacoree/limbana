@@ -41,7 +41,7 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 27. **PENDIENTE** — Preguntar solo por el dato que falte; no volver a preguntar el nombre si ya se entendió.
 28. **PENDIENTE** — Si no entiende, pedir que repitan con una frase corta y un audio humano distinto.
 29. **PENDIENTE** — Terminar la visita tras despedida, cancelación clara o ausencia de respuesta durante el tiempo de espera configurado.
-30. **PENDIENTE** — Añadir un simulador de conversación completo con visitante ficticio, sin abrir el micrófono ni enviar avisos reales.
+30. **APLICADO EN RAMA** — Añadido un simulador de frases en Recepción que muestra intención, familiar y respuesta sugerida sin abrir el micrófono, reproducir audios ni enviar avisos reales. Falta ampliar a escenarios ramificados de varios pasos.
 
 ## D. Audios y respuestas habladas (31–40)
 
@@ -144,6 +144,8 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 - Se mejora la liberación de AudioRecord antes de abrir SpeechRecognizer.
 - Se reducen umbrales de detección acústica para ayudar a captar golpes más suaves; necesita calibración física para descartar falsos positivos.
 - Se amplían las variantes de saludo y las formas de llamar a LIBIAMA.
+- Se añade un simulador de conversación de prueba, sin efectos reales ni acceso al micrófono.
+- Se simplifica Recepción: se oculta la cuenta atrás técnica y el control avanzado de sensibilidad queda plegado.
 
 ## Pendientes que requieren recursos externos o pruebas reales
 

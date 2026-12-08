@@ -60,12 +60,12 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 
 41. **PENDIENTE** — Convertir Inicio en un panel simple con estado del hogar, recepción y conexión de teléfonos.
 42. **PENDIENTE** — Crear un control grande y claro para activar/pausar el modo de recepción.
-43. **PENDIENTE** — Sustituir términos técnicos por explicaciones sencillas en español.
-44. **PENDIENTE** — Mantener los ajustes avanzados separados de las funciones cotidianas.
+43. **APLICADO EN RAMA (parcial)** — Simplificar los mensajes principales de Recepción y ocultar el nombre técnico del motor; falta revisar el resto de pantallas.
+44. **APLICADO EN RAMA (parcial)** — Ocultar el ajuste de sensibilidad tras un control desplegable; falta reorganizar los demás módulos.
 45. **PENDIENTE** — Reducir formularios manuales; completar automáticamente nombre, familiar y motivo cuando el audio los permita.
 46. **PENDIENTE** — Dejar la entrada manual solo como corrección o alternativa, nunca como requisito normal.
 47. **PENDIENTE** — Añadir un asistente inicial que configure el papel de cada teléfono.
-48. **PENDIENTE** — Mostrar de forma evidente cuándo LIBIAMA está escuchando, pausada, sin permiso o sin micrófono.
+48. **APLICADO EN RAMA (parcial)** — La pantalla Recepción muestra estados sencillos de conversación/recepción; falta unificar permisos y estados en toda la app.
 49. **PENDIENTE** — Unificar botones, etiquetas, iconos y mensajes entre Recepción, Audios y Ajustes.
 50. **PENDIENTE** — Optimizar diseño para pantallas pequeñas y dispositivos de baja memoria.
 
@@ -123,8 +123,8 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 
 ## J. Datos, pruebas y recuperación (91–100)
 
-91. **PENDIENTE** — Crear pruebas unitarias para todas las intenciones principales y sus negaciones.
-92. **PENDIENTE** — Crear pruebas con frases cubanas, contracciones, ruido y nombres parecidos.
+91. **APLICADO EN RAMA (parcial)** — Añadida prueba unitaria para alias de activación y saludos cubanos; falta ejecutar la suite y ampliar cobertura.
+92. **APLICADO EN RAMA (parcial)** — Añadida cobertura de variantes cubanas de saludo; falta ampliar ruido, contracciones y nombres parecidos.
 93. **PENDIENTE** — Crear pruebas de máquina de estados para una visita completa de principio a fin.
 94. **PENDIENTE** — Crear pruebas de detección de golpes con muestras sintéticas y validación física.
 95. **PENDIENTE** — Verificar migraciones Room sin perder visitas, audios ni dispositivos.

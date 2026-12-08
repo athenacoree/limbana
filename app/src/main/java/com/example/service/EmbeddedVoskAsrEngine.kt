@@ -379,6 +379,9 @@ class EmbeddedVoskAsrEngine(
         )
       }
 
+      // Give AudioRecord's IO loop time to exit and release the physical mic.
+      delay(150L)
+
       val sr = runCatching {
         if (useOnDeviceApi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
           SpeechRecognizer.createOnDeviceSpeechRecognizer(context)

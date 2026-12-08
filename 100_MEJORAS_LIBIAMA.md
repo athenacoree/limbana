@@ -99,7 +99,7 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 
 71. **PENDIENTE** — Configurar el Galaxy J4 como Hub y los Redmi como acompañantes durante el emparejamiento.
 72. **PENDIENTE** — Detectar automáticamente capacidades reales de cada dispositivo y ocultar opciones incompatibles.
-73. **PENDIENTE** — Evitar cargar Vosk si Android ya está reconociendo correctamente.
+73. **APLICADO EN RAMA** — Android se intenta antes que Vosk; el modelo Vosk solo se carga bajo demanda como respaldo.
 74. **PENDIENTE** — Liberar modelos, grabadores, reproductores y buffers cuando no se utilicen.
 75. **PENDIENTE** — Reducir frecuencia de actualización de UI cuando la pantalla está apagada.
 76. **PENDIENTE** — Evitar ciclos de escaneo Wi-Fi/Bluetooth innecesarios.
@@ -136,7 +136,7 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 
 ## Cambios de código ya aplicados en esta rama
 
-- El reconocimiento Android ahora se intenta antes de cargar Vosk.
+- El reconocimiento Android ahora se intenta antes de cargar Vosk, y la pantalla Ajustes lo presenta como motor principal.
 - Vosk queda como alternativa bajo demanda cuando el servicio Android falla y existe memoria suficiente.
 - El turno predeterminado pasa de 10 a 45 segundos y el techo de seguridad admite hasta 90 segundos.
 - El cierre por silencio se amplía a 2,6 segundos para no cortar pausas breves.

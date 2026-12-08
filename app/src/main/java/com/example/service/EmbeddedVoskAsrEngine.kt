@@ -35,7 +35,7 @@ enum class AsrEngineMode(val label: String) {
   IDLE("En espera"),
   VOSK_OFFLINE("Vosk español embebido (offline)"),
   ANDROID_ON_DEVICE("Motor local Android 12+"),
-  ANDROID_SYSTEM_OFFLINE("Voz Android (preferencia offline)"),
+  ANDROID_SYSTEM_OFFLINE("Servicio de voz Android (conexión según proveedor)"),
   LIGHTWEIGHT_FALLBACK("Escucha acústica activa (VAD)")
 }
 
@@ -421,7 +421,12 @@ class EmbeddedVoskAsrEngine(
           val remSec = (((hardDeadline - System.currentTimeMillis()) + 999L) / 1000L).toInt()
           // If SpeechRecognizer failed immediately (e.g., offline language pack not present),
           // continue cleanly in acoustic VAD wait window instead of failing silently in 0ms!
-          if (!finished && !abortRequested.get() && elapsedMs < (timeoutSeconds * 1000L - 2500L) && remSec >= 2) {
+          val retryableServiceError = error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+            error != SpeechRecognizer.ERROR_NO_MATCH &&
+            error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+          if (!finished && !abortRequested.get() && retryableServiceError &&
+            elapsedMs < (timeoutSeconds * 1000L - 2500L) && remSec >= 2
+          ) {
             finished = true
             earlyFallbackToVad = true
             remainingFallbackSeconds = remSec.coerceIn(3, timeoutSeconds)
@@ -490,7 +495,12 @@ class EmbeddedVoskAsrEngine(
 
       if (earlyFallbackToVad && !abortRequested.get()) {
         captureCoordinator.resumeAfterExternalSpeechRecognizer(scope)
-        runAcousticVadWaitWindow(scope, remainingFallbackSeconds, onCompleted)
+        val (voskAvailable, _) = DeviceCapabilityProfiler.canLoadVoskSafely(context)
+        if (voskAvailable) {
+          runVoskWindow(scope, remainingFallbackSeconds, onPartial, onCompleted)
+        } else {
+          runAcousticVadWaitWindow(scope, remainingFallbackSeconds, onCompleted)
+        }
         return@launch
       }
 

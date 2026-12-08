@@ -137,7 +137,7 @@ class AudioKnockMonitor {
 
     // Speech-band VAD check (typical voice ZCR 55-460 Hz & energy clearly over noise floor)
     val zcrHz = (zeroCrossings.toFloat() / 2f) * sampleRate / count
-    val speechRmsThreshold = (ambientEma * 1.95f).coerceAtLeast(0.018f)
+    val speechRmsThreshold = (ambientEma * 1.75f).coerceAtLeast(0.012f)
     val isSpeechEnergy = rms > speechRmsThreshold && zcrHz in 55f..460f
     if (isSpeechEnergy) {
       vadFrames = (vadFrames + 1).coerceAtMost(24)
@@ -169,22 +169,22 @@ class AudioKnockMonitor {
     }
     val tvOrMusicLikely = sustainedLoudMs >= 420L
 
-    val dynamicThreshold = (0.98f - sensitivity * 0.68f).coerceIn(0.16f, 0.80f)
+    val dynamicThreshold = (0.78f - sensitivity * 0.64f).coerceIn(0.12f, 0.70f)
     val isImpulsiveKnock = triggersAllowed &&
       !tvOrMusicLikely &&
       peakNorm > dynamicThreshold &&
-      peakNorm > (ambientEma * 3.4f) &&
-      crestFactor >= 3.2f
+      peakNorm > (ambientEma * 2.8f) &&
+      crestFactor >= 2.8f
 
     if (isImpulsiveKnock && (now - lastPeakTime) > 150L) {
-      if (now - lastPeakTime < 1700L) {
+      if (now - lastPeakTime < 2500L) {
         knockBurstCount++
       } else {
         knockBurstCount = 1
       }
       lastPeakTime = now
 
-      if ((knockBurstCount >= 2 || peakNorm > (dynamicThreshold + 0.16f)) &&
+      if ((knockBurstCount >= 2 || peakNorm > (dynamicThreshold + 0.22f)) &&
         (now - lastBurstEmission) > cooldownMillis
       ) {
         lastBurstEmission = now

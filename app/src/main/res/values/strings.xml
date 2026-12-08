@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">LIBIAMA</string>
+    <string name="hub_notification_channel_name">Centro LIBIAMA</string>
+    <string name="hub_notification_channel_desc">Estado en segundo plano del detector de golpes, red local, llamadas internas y recordatorios</string>
+    <string name="alerts_notification_channel_name">Alertas de Recepción y Red</string>
+    <string name="alerts_notification_channel_desc">Avisos de visitas, golpes en puerta, SMS recibidos y mensajes entre dispositivos</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_reception">Recepción</string>
+    <string name="nav_comms">Llamadas</string>
+    <string name="nav_personas">Personas</string>
+    <string name="nav_audios">Audios</string>
+    <string name="nav_automations">Reglas</string>
+    <string name="nav_devices">Dispositivos</string>
+    <string name="nav_activity">Actividad</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="offline_badge">Local sin Internet</string>
+</resources>

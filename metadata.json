@@ -1,0 +1,6 @@
+{
+  "name": "LIBIAMA",
+  "description": "Asistente inteligente offline para el hogar con centro Samsung Galaxy J4 y nodos Android conectados por Wi-Fi local, Bluetooth, audio y SMS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

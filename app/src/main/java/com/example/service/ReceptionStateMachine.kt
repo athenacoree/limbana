@@ -50,7 +50,7 @@ interface ReceptionHostBridge {
 
 /**
  * 15-state automatic receptionist state machine.
- * Coordinates knock/VAD -> human pre-recorded audio prompt -> offline Vosk listening window ->
+ * Coordinates knock/VAD -> human pre-recorded audio prompt -> Android-first ASR conversation turn ->
  * Spanish NLU -> resident availability/schedule -> notification & internal call -> automatic mailbox capture.
  */
 class ReceptionStateMachine(
@@ -107,10 +107,10 @@ class ReceptionStateMachine(
       EventCategory.RECEPCION,
       EventSeverity.INFO,
       "Voz detectada automáticamente",
-      "Se abrió ventana de escucha (${settings.receptionListenTimeoutSeconds}s) al detectar habla.",
+      "Se abrió un turno de conversación automática al detectar habla (silencio natural + límite de seguridad).",
       episodeId
     )
-    _lastResponseConfirmation.value = "Escuchando tu voz (${settings.receptionListenTimeoutSeconds}s)..."
+    _lastResponseConfirmation.value = "Escuchando tu voz… puedes hablar con naturalidad."
     hostBridge.onEpisodeAutomationEvent(com.example.data.model.AutomationTrigger.VISITA_DETECTADA, detectedEp)
 
     if (settings.voiceRecognitionEnabled) {
@@ -278,7 +278,7 @@ class ReceptionStateMachine(
         updatedAtMillis = System.currentTimeMillis()
       )
       persistEpisode(listeningEp)
-      _lastResponseConfirmation.value = "Escuchando respuesta (${settings.receptionListenTimeoutSeconds}s)..."
+      _lastResponseConfirmation.value = "Escuchando respuesta… puedes continuar hablando."
 
       asrEngine.startListeningWindow(
         scope = scope,

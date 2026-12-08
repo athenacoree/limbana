@@ -31,7 +31,7 @@ class VoicePhraseEngine(
 
   fun startSingleCapture(
     scope: CoroutineScope,
-    timeoutSeconds: Int = 10,
+    timeoutSeconds: Int = 45,
     preferLightweight: Boolean = false,
     onResult: (AsrCaptureResult) -> Unit
   ) {

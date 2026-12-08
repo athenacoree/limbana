@@ -16,8 +16,8 @@ data class PhraseMatchResult(
 )
 
 /**
- * Unified voice-to-intent facade delegating offline ASR to EmbeddedVoskAsrEngine
- * and NLU to IntentEntityParser. Exposed to Settings Diagnostics & ReceptionStateMachine.
+ * Unified voice-to-intent facade delegating Android-first ASR to EmbeddedVoskAsrEngine
+ * (with optional Vosk fallback) and NLU to IntentEntityParser. Used by diagnostics and reception.
  */
 class VoicePhraseEngine(
   val asrEngine: EmbeddedVoskAsrEngine

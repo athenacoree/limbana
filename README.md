@@ -517,3 +517,560 @@ No generes voz: las respuestas de LIBIAMA siempre serán audios reales precargad
 No inventes que una función está terminada si solo tiene una interfaz. Si una limitación de Android impide un comportamiento exacto, implementa el mejor fallback real y explica la limitación.
 
 El resultado debe ser una sola aplicación LIBIAMA coherente, ligera, atractiva y realmente utilizable en el Samsung Galaxy J4, Redmi A2 y Redmi 10A.
+
+
+---
+
+## 15. Auditoría adicional: avisos, anuncios y notificaciones
+
+Esta sección amplía y tiene prioridad sobre cualquier comportamiento anterior que contradiga estos requisitos.
+
+### 15.1 No confundir los tres sistemas de aviso
+
+LIBIAMA debe manejar por separado:
+
+1. **Anuncios hablados en el centro J4:** audios grabados que escucha el visitante en la vivienda.
+2. **Notificaciones Android:** avisos visibles y sonoros en la barra de los Redmi y del J4.
+3. **Avisos internos LIBIAMA:** eventos enviados por Wi-Fi/Bluetooth a los dispositivos acompañantes, con confirmación de recepción.
+
+Un anuncio hablado no demuestra que el familiar haya recibido una notificación. Una notificación Android no demuestra que el teléfono acompañante esté conectado. Cada canal debe tener su propio estado.
+
+### 15.2 Defectos concretos encontrados en el código actual
+
+La revisión estática encontró estos puntos que Google AI Studio debe corregir:
+
+- `NotificationHelper` solo crea dos canales generales (centro y alertas). Separar, como mínimo, llamadas, visitas, mensajes de buzón, recordatorios, sistema/conexión y avisos informativos, con importancia apropiada y configuración independiente.
+- `postAlert()` retorna silenciosamente cuando falta `POST_NOTIFICATIONS` en Android 13+. No debe desaparecer el aviso sin explicación: guardar el evento en la bandeja interna, reflejar el permiso faltante en Inicio/Diagnóstico y explicar cómo habilitarlo.
+- El identificador de notificación actual se calcula a partir de la hora en un rango pequeño. Puede colisionar y reemplazar avisos distintos. Usar IDs estables por evento y una estrategia de agrupación por conversación/visita.
+- Las notificaciones abren MainActivity de forma genérica. Deben abrir la visita, llamada, mensaje o dispositivo concreto mediante navegación profunda interna.
+- No hay confirmación visual unificada de estados: creado, enviado por LAN, recibido por dispositivo, mostrado por Android, leído o atendido. No afirmar “entregado” solo porque el paquete salió del teléfono.
+- Los avisos LAN fallidos se encolan, pero el estado de entrega y los reintentos necesitan límites, caducidad, deduplicación y una vista clara de pendientes.
+- Los avisos de golpes pueden repetirse si el detector genera varios eventos cercanos. Incorporar agrupación temporal, enfriamiento configurable y detección de una misma visita para no bombardear con notificaciones.
+- El flujo de golpe detectado reproduce un audio y envía una alerta, pero no inicia por sí mismo todo el ciclo de conversación y registro automático.
+- Los recordatorios, alertas de visitas, SMS y mensajes LAN pasan por rutas diferentes. Unificar su registro en un modelo de evento y en una bandeja interna, sin perder sus acciones específicas.
+- Los canales de notificación de Android son configurables por el usuario. Si este silencia un canal, la aplicación no debe intentar eludir esa decisión; debe mantener el evento en su bandeja interna.
+
+### 15.3 Centro de notificaciones interno
+
+Crear una bandeja de avisos dentro de LIBIAMA, persistente aunque el usuario descarte una notificación Android.
+
+Cada evento tendrá:
+- ID único.
+- Tipo y prioridad.
+- Fecha/hora.
+- Origen: recepción, llamada, SMS, Bluetooth, Wi-Fi, automatización o sistema.
+- Destinatario o dispositivo objetivo, si corresponde.
+- Estado del envío y de la atención.
+- Texto breve y datos relacionados.
+- Acciones disponibles según el tipo.
+
+Acciones rápidas posibles:
+- Abrir visita.
+- Llamar al centro.
+- Marcar como atendido.
+- Responder “voy”, “espera” o “no disponible”.
+- Reproducir el mensaje recibido.
+- Volver a intentar el envío si procede.
+
+No incluir datos privados innecesarios en la pantalla bloqueada. Permitir ocultar el contenido sensible y mostrar solo “Nueva visita” o “Nuevo aviso de LIBIAMA”.
+
+### 15.4 Canales Android y comportamiento
+
+- Canal persistente del servicio del centro: importancia baja, sin sonido repetitivo.
+- Llamadas internas: categoría de llamada y controles reales de responder/rechazar cuando Telecom lo permita.
+- Visitas: prioridad alta configurable, agrupación por visita y acceso directo al evento.
+- Mensajes de buzón: aviso informativo con acceso al mensaje.
+- Recordatorios: prioridad normal y opciones de posponer/completar.
+- Sistema y conectividad: avisos agrupados, no uno por cada paquete o latido de red.
+
+Solicitar el permiso de notificaciones cuando sea necesario y explicar por qué. No pedirlo repetidamente ni bloquear el funcionamiento local si se deniega. La bandeja interna seguirá funcionando.
+
+### 15.5 Anuncios hablados: biblioteca completa
+
+Ampliar las situaciones de audio para cubrir como mínimo:
+- Saludo inicial.
+- Preguntar qué necesita el visitante.
+- Solicitar que repita.
+- Preguntar a quién busca.
+- Confirmar que se entendió el nombre.
+- Avisar que el familiar fue notificado.
+- Informar que está ocupado.
+- Pedir que espere.
+- Informar que no está disponible.
+- Recibir entregas y paquetes.
+- Solicitar instrucciones para dejar un paquete.
+- Ofrecer dejar un mensaje.
+- Confirmar que el mensaje quedó registrado.
+- Aviso de privacidad antes de grabar.
+- Despedida.
+- Horario nocturno.
+- Situación urgente.
+- Error de reconocimiento.
+- Dispositivo familiar desconectado.
+- Pérdida de Wi-Fi.
+- Centro temporalmente no disponible.
+
+Cada situación tendrá varias grabaciones reales, no una sola. El motor podrá seleccionar aleatoriamente sin repetir inmediatamente la misma grabación, usar prioridad o elegir por modo/horario. Si no hay un audio específico, usar uno genérico precargado. No crear frases nuevas con TTS ni unir fragmentos para simular una voz generada.
+
+---
+
+## 16. Reconocimiento de lenguaje: frases, palabras, alias e intenciones
+
+### 16.1 Requisito principal
+
+LIBIAMA no debe depender de que el usuario configure manualmente cada frase exacta. Debe reconocer distintas formas naturales de expresar la misma intención, incluyendo español cubano/caribeño, variaciones de pronunciación, diminutivos, palabras omitidas, pausas y errores normales del reconocimiento automático.
+
+Para cada intención principal se debe incluir una biblioteca de **al menos 30 expresiones equivalentes** como conjunto inicial de pruebas. Las 30 frases son ejemplos y pruebas, no una lista rígida: el motor debe comprender expresiones nuevas mediante clasificación semántica local o reglas lingüísticas robustas. No exigir que el visitante memorice comandos.
+
+Normalizar mayúsculas, tildes, signos, espacios, muletillas y variaciones frecuentes. Mantener el texto original para el historial. No confundir palabras parecidas ni ejecutar acciones sensibles por una coincidencia débil.
+
+### 16.2 Intenciones que debe reconocer
+
+Como mínimo:
+- `SOLICITAR_PERSONA`
+- `PREGUNTAR_DISPONIBILIDAD`
+- `ENTREGA_PAQUETE`
+- `DEJAR_MENSAJE`
+- `AVISAR_A_PERSONA`
+- `SOLICITAR_ESPERA`
+- `RECHAZAR_ESPERA`
+- `DESPEDIDA`
+- `SALUDO`
+- `REPETIR_PREGUNTA`
+- `SOLICITAR_LLAMADA`
+- `URGENCIA`
+- `OTRO_MOTIVO`
+- `NO_ENTENDIDO`
+
+También extraer entidades o datos:
+- Nombre o alias del familiar solicitado.
+- Nombre del visitante, solo si lo dice claramente.
+- Motivo.
+- Contenido del mensaje.
+- Tipo de entrega.
+- Si desea esperar, dejar mensaje o recibir una llamada.
+- Si autoriza grabación de audio.
+- Nivel de confianza de cada dato.
+
+### 16.3 Banco inicial: 30 formas de pedir a una persona
+
+Todas deben resolverse como `SOLICITAR_PERSONA` cuando el nombre pueda identificarse:
+
+1. ¿Está Marlon?
+2. Busco a Marlon.
+3. Quisiera hablar con Marlon.
+4. ¿Puedo ver a Marlon?
+5. Vengo a ver a Marlon.
+6. ¿Se encuentra Marlon?
+7. ¿Está por ahí Marlon?
+8. Necesito hablar con Marlon.
+9. ¿Me puede atender Marlon?
+10. Dígale a Marlon que estoy aquí.
+11. Avísele a Marlon que llegué.
+12. Vengo a buscar a Marlon.
+13. ¿Puedo comunicarme con Marlon?
+14. Quiero localizar a Marlon.
+15. ¿Está disponible Marlon?
+16. ¿Puedo dejarle algo a Marlon?
+17. Tengo que hablar un momento con Marlon.
+18. Es para Marlon.
+19. Pregunto por Marlon.
+20. ¿Me comunica con Marlon?
+21. ¿Marlon está en casa?
+22. ¿Puedo hablar con él?
+23. Vine por Marlon.
+24. ¿Le puede llamar a Marlon?
+25. Que salga Marlon cuando pueda.
+26. Necesito que Marlon sepa que estoy aquí.
+27. ¿Me hace el favor de avisarle a Marlon?
+28. Quiero conversar con Marlon un momento.
+29. Estoy buscando al señor Marlon.
+30. ¿Quién puede avisarle a Marlon que lo estoy esperando?
+
+El nombre del ejemplo es variable: sustituirlo por nombres y alias registrados. Reconocer también el nombre completo, primer nombre, apodos y alias configurados, evitando que un nombre parcial ambiguo seleccione a la persona equivocada.
+
+### 16.4 Banco inicial: 30 formas de anunciar una entrega
+
+Resolver como `ENTREGA_PAQUETE` y extraer el tipo de entrega si se menciona:
+
+1. Vengo a entregar un paquete.
+2. Traigo una encomienda.
+3. Tengo un envío para la casa.
+4. Soy el mensajero.
+5. Traigo un paquete para Marlon.
+6. Vengo con una entrega.
+7. Es una correspondencia.
+8. Traigo un documento.
+9. Tengo un sobre para alguien de aquí.
+10. Vengo a dejar un pedido.
+11. Es un paquete que tienen que recibir.
+12. Me mandaron a entregar esto.
+13. Traigo una compra.
+14. Es un envío de mensajería.
+15. Vengo por una entrega pendiente.
+16. Tengo algo para entregar.
+17. ¿Quién puede recibir este paquete?
+18. ¿Puedo dejar esta encomienda?
+19. Traigo una caja para la familia.
+20. Es un pedido a domicilio.
+21. Vengo a entregar una carta.
+22. Tengo un paquete contra entrega.
+23. Me corresponde dejar un envío aquí.
+24. Traigo un encargo.
+25. Es una entrega de correo.
+26. ¿Está la persona que recibe los paquetes?
+27. Tengo una mercancía para entregar.
+28. Vengo a dejar un paquete que solicitaron.
+29. Necesito confirmar quién recibe esto.
+30. ¿Me indica dónde puedo entregar este envío?
+
+No afirmar que una entrega fue aceptada físicamente si solo se detectó que alguien la trae. Registrar “entrega anunciada” hasta que un familiar confirme la recepción.
+
+### 16.5 Banco inicial: 30 formas de dejar un mensaje
+
+Resolver como `DEJAR_MENSAJE`:
+
+1. Quiero dejar un mensaje.
+2. ¿Le puedo dejar dicho algo?
+3. Dígale que vine.
+4. Quiero que le pase una información.
+5. ¿Puede anotarle un recado?
+6. Tengo algo que decirle.
+7. Déjele saber que estuve aquí.
+8. Quiero dejarle un recadito.
+9. ¿Le puede transmitir un mensaje?
+10. Dígale que me llame cuando pueda.
+11. Quiero que sepa que pasé por aquí.
+12. No hace falta que salga, solo déjele dicho.
+13. ¿Puedo grabar un mensaje?
+14. Quiero dejarle una nota de voz.
+15. Tengo un aviso para él.
+16. Necesito que le comunique algo.
+17. Por favor, dígale que lo busqué.
+18. Anote que vine a verlo.
+19. Quiero dejar constancia de que pasé.
+20. ¿Le puede decir que vuelva a llamarme?
+21. Dígale que tengo que hablar con él.
+22. Quiero dejarle esta información.
+23. ¿Puede guardar un recado para Marlon?
+24. No lo moleste ahora, solo déjele un mensaje.
+25. Quiero que le llegue este recado.
+26. Avísele después que vine.
+27. ¿Cómo puedo dejarle un mensaje?
+28. Déjele saber que necesito hablar.
+29. Tengo un recado para la familia.
+30. Prefiero dejarle dicho y marcharme.
+
+Si el visitante dicta un mensaje, transcribirlo y mostrarlo en el registro. Guardar audio solo con consentimiento explícito informado. La transcripción de texto no debe activar por sí sola una grabación de audio.
+
+### 16.6 Banco inicial: 30 formas de pedir que avisen a alguien
+
+Resolver como `AVISAR_A_PERSONA` y, si se menciona, extraer el familiar:
+
+1. Avísale que estoy aquí.
+2. Dígale que ya llegué.
+3. ¿Puede avisarle que vine?
+4. Hágale saber que lo estoy esperando.
+5. Mándele un aviso, por favor.
+6. Notifíquele que estoy en la puerta.
+7. Que sepa que vine a buscarlo.
+8. ¿Le puede dar el recado de que llegué?
+9. Llámele y dígale que estoy aquí.
+10. Envíele un aviso de mi parte.
+11. Quiero que se entere de que llegué.
+12. Comuníquele que lo estoy esperando.
+13. Dígale que puede salir cuando quiera.
+14. Avísele que tengo una visita para él.
+15. Que alguien le diga que estoy aquí.
+16. ¿Puede hacerle llegar este aviso?
+17. Póngalo al tanto de que vine.
+18. Dígale que necesito verlo.
+19. Avísele cuando tenga un momento.
+20. Que le llegue que estoy esperando.
+21. Notifícale que estoy abajo.
+22. Dígale que pasé por la casa.
+23. ¿Puede localizarlo para avisarle?
+24. Hágale saber que lo buscan.
+25. Quiero que le llegue la notificación.
+26. Avísele por el teléfono.
+27. Dígale que hay alguien preguntando por él.
+28. Que se comunique conmigo cuando pueda.
+29. Envíele el aviso por LIBIAMA.
+30. Por favor, notifíquele mi llegada.
+
+### 16.7 Banco inicial: 30 formas de pedir que se espere o consultar disponibilidad
+
+Resolver según contexto como `SOLICITAR_ESPERA` o `PREGUNTAR_DISPONIBILIDAD`:
+
+1. ¿Puede esperar un momento?
+2. No tengo prisa.
+3. Puedo esperar aquí.
+4. Dígale que lo espero.
+5. ¿Está ocupado ahora?
+6. ¿Cuándo puede atenderme?
+7. ¿Está disponible?
+8. ¿Tardará mucho?
+9. Espero un ratito.
+10. No hay problema, espero.
+11. Dígale que no se apure.
+12. Puedo volver más tarde.
+13. ¿Está en casa ahora?
+14. ¿Hay alguien que pueda atender?
+15. ¿Puede recibirme después?
+16. Quedo esperando su respuesta.
+17. ¿Le viene bien ahora?
+18. Si está ocupado, espero.
+19. Puedo pasar en otro momento.
+20. ¿Me puede decir si está disponible?
+21. No importa, espero un poco.
+22. Dígale que aquí estoy esperando.
+23. ¿Puede atenderme alguien más?
+24. ¿Hay que esperar mucho?
+25. Puedo dejar el recado y marcharme.
+26. Prefiero regresar después.
+27. ¿Está atendiendo visitas?
+28. Que me avise cuando pueda.
+29. Me quedo aquí hasta que responda.
+30. Si no puede ahora, no pasa nada.
+
+No revelar ubicación exacta, movimientos ni rutinas de familiares. Responder únicamente con estados generales autorizados.
+
+### 16.8 Otras bibliotecas obligatorias
+
+Crear al menos 30 variantes por cada intención restante, con pruebas equivalentes a los bancos anteriores:
+- Saludos y despedidas.
+- Solicitar que repitan o hablen más despacio.
+- Pedir una llamada interna.
+- Indicar que no desea esperar.
+- Avisar que se retira.
+- Emergencia o solicitud de ayuda.
+- Preguntar por horarios o disponibilidad.
+- Entrega rechazada o no aceptada.
+- Mensaje para varios familiares.
+- Solicitudes que no corresponden a ninguna categoría.
+
+La biblioteca debe ser editable y ampliable desde administración, pero no debe obligar a registrar manualmente todas las variantes para que el reconocimiento funcione. Guardar correcciones aprobadas como ejemplos de mejora local.
+
+### 16.9 Prioridad, ambigüedad y confianza
+
+- Detectar primero urgencias y solicitudes de ayuda; nunca clasificarlas como saludo o despedida por una coincidencia parcial.
+- La mención de un nombre no basta para iniciar una llamada: debe existir una intención clara de localizar, avisar o hablar con esa persona.
+- Si hay dos familiares con alias similares, preguntar con un audio grabado cuál de ellos busca.
+- Si la frase es ambigua, hacer una pregunta breve con audio grabado y esperar respuesta.
+- Si el reconocimiento es bajo, no ejecutar acciones irreversibles; pedir que repita.
+- Separar confianza del texto, confianza de la intención y confianza de la extracción del nombre.
+- No mostrar un porcentaje inventado ni afirmar que se comprendió algo que el motor no pudo verificar.
+
+---
+
+## 17. Recepción completamente automática y formulario inteligente
+
+### 17.1 El formulario no debe ser un paso obligatorio
+
+Actualmente `ReceptionScreen` mantiene campos manuales para nombre del visitante, persona solicitada y motivo. También exige pulsar “Guardar en Buzón de Visitas”. Esto debe dejar de ser el flujo normal.
+
+El formulario debe ser un **registro automático generado por el sistema**. El visitante habla y LIBIAMA rellena los campos que pueda obtener con certeza. El usuario solo revisa o corrige si hace falta.
+
+### 17.2 Datos que debe completar automáticamente
+
+- Nombre del visitante: solo si lo pronuncia (“Soy Carlos”, “mi nombre es Ana”). Si no, registrar “Visitante sin identificar”.
+- Familiar solicitado: nombre o alias reconocido contra Personas.
+- Motivo: intención clasificada.
+- Mensaje: texto dictado, si existe.
+- Entrega: tipo de paquete/documento, si fue mencionado.
+- Fecha y hora: del dispositivo.
+- Audio: solo si existe consentimiento expreso para grabarlo.
+- Estado: detectado, conversando, familiar avisado, esperando, mensaje guardado, finalizado o requiere revisión.
+- Confianza de cada campo y origen del dato.
+
+No inventar nombres, apellidos, motivos ni destinatarios para completar espacios vacíos. Los campos desconocidos deben quedar como “No indicado” o “Sin identificar”.
+
+### 17.3 Flujo automático de principio a fin
+
+1. El detector confirma un evento de puerta/visita y evita duplicados del mismo episodio.
+2. El centro reproduce un saludo grabado adecuado al modo de la casa.
+3. Inicia automáticamente una ventana breve de reconocimiento, sin exigir pulsar “Reconocer palabras”.
+4. Hace una pregunta grabada si necesita saber qué desea el visitante.
+5. Interpreta la respuesta y extrae los datos.
+6. Si falta el nombre del visitante, puede preguntar “¿Me dice su nombre, por favor?”; si no responde, continúa sin bloquear el proceso.
+7. Si falta el destinatario, pregunta a quién busca.
+8. Si solicita a un familiar, consulta disponibilidad y dispositivo vinculado.
+9. Envía la notificación/llamada interna y guarda el resultado real de entrega.
+10. Si desea dejar un mensaje, captura el texto por reconocimiento y lo guarda automáticamente.
+11. Si desea grabar su voz, reproduce primero el aviso de privacidad y exige consentimiento explícito antes de grabar.
+12. Reproduce la confirmación hablada correspondiente.
+13. Cierra el episodio cuando el visitante se despide, se retira o vence un tiempo configurable.
+14. Guarda el registro completo y actualiza la bandeja de avisos.
+
+El sistema no debe pedir al usuario que abra la app, escriba el nombre, seleccione al familiar o pulse Guardar para que la visita quede registrada.
+
+### 17.4 Preguntas automáticas con audios pregrabados
+
+Preparar clips separados para preguntas frecuentes, por ejemplo:
+- “Buenas, ¿en qué podemos ayudarle?”
+- “¿A quién viene a ver?”
+- “¿Me puede decir su nombre?”
+- “¿Se trata de una entrega?”
+- “¿Desea dejarle un mensaje?”
+- “¿Quiere que le avisemos?”
+- “¿Puede repetirlo un poco más despacio?”
+- “¿Desea esperar o prefiere dejar un recado?”
+- “Su mensaje quedó registrado.”
+- “Ya enviamos el aviso.”
+- “En este momento no está disponible.”
+
+Los audios deben ser grabaciones reales. Si una pregunta necesita el nombre dinámico, usar una formulación genérica que no requiera pronunciarlo.
+
+### 17.5 Consentimiento y privacidad
+
+- No grabar audio ambiente de manera indiscriminada.
+- No guardar una nota de voz sin informar y obtener consentimiento afirmativo.
+- El reconocimiento temporal para entender una petición no debe convertirse automáticamente en almacenamiento permanente de audio.
+- Si el visitante no autoriza grabación, guardar solo los datos/transcripción necesarios para el recado, si corresponde, y permitir que se retire sin dejar audio.
+- No usar reconocimiento facial ni identificar visitantes por rasgos físicos.
+- No inferir el nombre del visitante por su voz.
+- Mantener la opción de borrar un registro y sus archivos asociados.
+
+### 17.6 Registro automático y revisión
+
+Cada visita crea un registro incluso si solo se detectó un golpe y nadie respondió. Diferenciar:
+- Visita detectada sin conversación.
+- Visitante conversó, pero no dio su nombre.
+- Visitante solicitó a un familiar.
+- Familiar avisado.
+- Familiar no disponible.
+- Mensaje de texto guardado.
+- Audio guardado con consentimiento.
+- Entrega anunciada.
+- Visita finalizada.
+- Interpretación pendiente de revisión.
+
+La pantalla Recepción debe mostrar el episodio actual como una ficha que se actualiza sola. El buzón debe llenarse automáticamente, no depender de un formulario manual.
+
+---
+
+## 18. Motor de conversación y automatización por estados
+
+Implementar una máquina de estados explícita para cada episodio de recepción. No usar una cadena de callbacks sueltos ni disparar todas las acciones al detectar una palabra.
+
+Estados mínimos:
+- `IDLE`
+- `VISIT_DETECTED`
+- `GREETING_PLAYING`
+- `LISTENING`
+- `UNDERSTANDING`
+- `ASKING_CLARIFICATION`
+- `VISITOR_IDENTIFIED`
+- `RESIDENT_RESOLVED`
+- `NOTIFYING_RESIDENT`
+- `WAITING_FOR_RESIDENT`
+- `MESSAGE_CAPTURE`
+- `MESSAGE_SAVED`
+- `VISIT_COMPLETED`
+- `NEEDS_ATTENTION`
+- `CANCELLED`
+
+Reglas:
+- Cada episodio tiene ID propio y hora de inicio.
+- Un evento de golpe repetido dentro de la misma ventana se asocia al episodio activo.
+- Una respuesta del visitante solo puede avanzar el estado válido actual.
+- No llamar a un familiar por una frase de saludo o por una mención casual de su nombre.
+- No ejecutar dos veces la misma acción por resultados parciales/finales duplicados del reconocedor.
+- Si el motor pierde el micrófono, informar, liberar recursos y pasar a una alternativa segura.
+- Si se interrumpe por llamada telefónica, alarma o audio del sistema, pausar y reanudar cuando sea posible.
+- Mantener timeout y máximo de repeticiones configurables para no quedar escuchando indefinidamente.
+- Registrar por qué se tomó cada decisión y qué dato la originó.
+
+El motor de automatizaciones debe reaccionar a eventos concretos del episodio: visita detectada, intención clasificada, familiar resuelto, aviso entregado, no respuesta, mensaje guardado y visita finalizada. No ejecutar todas las reglas genéricas de “visita detectada” varias veces por el mismo episodio.
+
+---
+
+## 19. Correcciones adicionales de arquitectura detectadas
+
+1. **Reconocimiento limitado:** el parser actual selecciona la primera frase configurada que aparece como subcadena y luego aplica listas pequeñas de palabras. No es suficiente para frases naturales, orden variable, negaciones o intenciones combinadas. Sustituirlo por un clasificador de intención + extracción de entidades + confianza, con fallback local basado en reglas.
+2. **Disponibilidad engañosa:** `isAvailableOnDevice()` usa `SpeechRecognizer.isRecognitionAvailable()`, que indica disponibilidad de un reconocedor del sistema, no que exista un modelo español offline. Cambiar nombre y comprobaciones para no confundir ambas capacidades.
+3. **Idioma fijo:** retirar `es-MX` como idioma permanente. Configurar español con pruebas reales de acento cubano/caribeño y seleccionar el modelo local disponible. No afirmar offline sin prueba con datos y Wi-Fi apagados.
+4. **Captura manual:** el botón “Reconocer Palabras” y el campo “Interpretar” son útiles para diagnóstico, pero no pueden ser requisitos del funcionamiento cotidiano. Moverlos a Diagnóstico.
+5. **Registro manual:** quitar el formulario como vía principal de registro de visitas. Mantener una edición posterior para corregir datos, no para crear el registro desde cero.
+6. **Avisos sin correlación:** cada aviso debe relacionarse con el episodio, persona y dispositivo correctos. No enviar notificaciones genéricas que luego no se puedan asociar con una visita.
+7. **Automatizaciones duplicadas:** el golpe detectado y la intención reconocida pueden activar `VISITA_DETECTADA` por separado. Introducir un evento único de episodio y disparadores específicos para cada fase.
+8. **Llamada sin contexto estructurado:** las invitaciones deben transportar el ID del episodio, nombre del visitante si se conoce, destinatario y motivo. Si no se conoce el nombre, indicar “Visitante sin identificar”; no inventarlo.
+9. **Errores de entrega:** diferenciar intento, envío, confirmación del dispositivo y respuesta humana. Una llamada iniciada no significa contestada; una notificación publicada no significa leída.
+10. **Buzón:** conservar el consentimiento para grabaciones, pero permitir guardar automáticamente un mensaje de texto sin exigir la grabación de audio.
+11. **Persistencia:** usar Room para episodios, turnos de conversación, eventos de notificación y estados de entrega. Sobrevivir a cierre inesperado o reinicio sin duplicar acciones.
+12. **Pruebas actuales insuficientes:** los tests de ejemplo no prueban una conversación completa ni las 30 variantes por intención. Añadir pruebas unitarias de frases, extracción, negación, nombres similares, confianza y transición de estados.
+
+---
+
+## 20. Pruebas de aceptación nuevas y obligatorias
+
+Google AI Studio no debe marcar estas funciones como terminadas solo porque aparezcan en la interfaz.
+
+### Reconocimiento
+- Ejecutar al menos 30 expresiones distintas por cada intención principal.
+- Probar nombres completos, primeros nombres, apodos y alias.
+- Probar tildes, pronunciación cubana, ruido, frases cortadas, muletillas y errores de ASR.
+- Probar negaciones: “no busco a Marlon”, “no quiero dejar mensaje”, “no voy a esperar”.
+- Probar menciones casuales: “el otro día hablé con Marlon” no debe iniciar una llamada.
+- Probar dos familiares con nombres parecidos.
+- Probar frases no reconocidas y comprobar que LIBIAMA pregunta o usa un fallback, sin ejecutar una acción incorrecta.
+
+### Automatización de recepción
+- Tocar la puerta y completar una visita sin tocar la pantalla.
+- Registrar visitante con nombre pronunciado.
+- Registrar visitante sin nombre sin inventarlo.
+- Extraer destinatario y motivo.
+- Preguntar automáticamente cuando falta un dato esencial.
+- Guardar un recado de texto sin grabar audio.
+- Rechazar grabación si no hay consentimiento.
+- Completar la ficha y el buzón sin pulsar “Guardar”.
+- Evitar duplicar el mismo episodio si hay varios golpes seguidos.
+- Interrumpir la conversación y recuperarla después de una llamada del sistema.
+
+### Notificaciones y anuncios
+- Notificar a los tres teléfonos según rol y conexión.
+- Probar permiso de notificaciones concedido y denegado.
+- Probar canales silenciados por el usuario.
+- Confirmar que el evento queda en la bandeja interna aunque Android no muestre la notificación.
+- Probar agrupación de múltiples golpes/avisos.
+- Probar acceso directo al episodio correcto desde una notificación.
+- Probar dispositivos desconectados, cola pendiente, reintento y caducidad.
+- Verificar que no se informa “leído” o “atendido” sin confirmación.
+- Confirmar que los anuncios hablados se reproducen desde archivos grabados y que existen alternativas cuando falta un clip.
+
+### Calidad y privacidad
+- No transcribir conversaciones domésticas de forma continua.
+- No guardar audio sin consentimiento.
+- No inventar nombres ni datos desconocidos.
+- No revelar la ubicación exacta ni rutinas de los familiares.
+- No generar voz mediante TTS.
+- Mantener el funcionamiento básico local sin Internet.
+
+---
+
+## 21. Orden de implementación actualizado
+
+Integrar estos requisitos en el plan de trabajo y no tratarlos como extras opcionales:
+
+1. Auditar notificaciones, eventos, permisos y bandeja interna.
+2. Diseñar el modelo de episodio de visita y la máquina de estados.
+3. Crear la biblioteca de intenciones y frases equivalentes, con 30 pruebas mínimas por intención principal.
+4. Implementar clasificación de intención y extracción de entidades con confianza.
+5. Conectar detección de golpes con saludo, escucha automática y conversación por turnos.
+6. Implementar el formulario automático y el buzón generado desde el episodio.
+7. Conectar avisos, llamadas y escalamiento con el mismo ID de visita.
+8. Añadir consentimiento explícito para audio y política de retención/borrado.
+9. Crear audios grabados para todas las preguntas, respuestas y fallbacks.
+10. Ejecutar las pruebas de aceptación en Galaxy J4, Redmi A2 y Redmi 10A.
+
+### Instrucción adicional para Google AI Studio
+
+No conserves el formulario manual como paso obligatorio ni presentes los botones de prueba como el funcionamiento principal. El usuario no debe escribir el nombre del visitante, seleccionar al familiar, redactar el motivo ni pulsar Guardar para que LIBIAMA procese una visita. La app debe conversar por turnos con audios pregrabados, extraer los datos que realmente se dijeron, completar el episodio y enviar los avisos automáticamente.
+
+No inventes datos para rellenar campos. Si falta información, pregunta con un audio grabado; si no se obtiene respuesta, guarda el dato como desconocido y continúa con el flujo seguro.
+
+La biblioteca de frases debe cubrir como mínimo 30 expresiones equivalentes por intención principal, pero la comprensión no puede limitarse a comparar frases literales. Implementa pruebas automatizadas y demuestra los resultados.
+
+La bandeja interna debe conservar cada evento aunque Android bloquee o el usuario silencie las notificaciones. Cada estado de entrega debe corresponder a una confirmación real.
+
+Todo esto es una especificación para implementar y probar. No se ha modificado el código Android ni se ha compilado una APK en esta revisión.

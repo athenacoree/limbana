@@ -33,10 +33,10 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 ## C. Recepción y diálogo automático (21–30)
 
 21. **PENDIENTE** — Al detectar golpes, reproducir automáticamente la bienvenida adecuada al horario y modo de casa.
-22. **PENDIENTE** — Al detectar “hola”, “buenas”, “buenos días”, “hola señora”, “hola muchacho” y equivalentes, contestar sin pedir que toquen de nuevo.
-23. **PENDIENTE** — Cuando alguien diga LIBIAMA/Libana, tratarlo como llamada de atención y responder con un audio humano de bienvenida.
+22. **APLICADO EN RAMA (parcial)** — La detección de voz inicia una bienvenida humana y el clasificador reconoce variantes como hola, buenas, buenos días, hola señora y hola muchacho. Todavía falta una grabación diferenciada por saludo.
+23. **APLICADO EN RAMA (parcial)** — LIBIAMA, Libiana y Libana se clasifican como saludos cuando llegan al reconocedor; todavía falta un detector de palabra de activación que no pierda la primera sílaba.
 24. **PENDIENTE** — Mantener un episodio único de visita y añadir cada turno a la misma conversación.
-25. **PENDIENTE** — Reabrir automáticamente el reconocimiento después de cada respuesta de LIBIAMA, sin pedir tocar botones.
+25. **APLICADO EN RAMA (parcial)** — Se encadena el siguiente turno después de la bienvenida y de las preguntas de aclaración; falta verificar y ampliar el encadenamiento de todos los caminos de diálogo.
 26. **PENDIENTE** — Mantener el contexto: persona solicitada, motivo, entrega, espera y mensaje ya mencionado.
 27. **PENDIENTE** — Preguntar solo por el dato que falte; no volver a preguntar el nombre si ya se entendió.
 28. **PENDIENTE** — Si no entiende, pedir que repitan con una frase corta y un audio humano distinto.
@@ -145,6 +145,7 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 - Se reducen umbrales de detección acústica para ayudar a captar golpes más suaves; necesita calibración física para descartar falsos positivos.
 - Se amplían las variantes de saludo y las formas de llamar a LIBIAMA.
 - Se añade un simulador de conversación de prueba, sin efectos reales ni acceso al micrófono.
+- La detección de voz también reproduce una bienvenida humana antes de abrir el siguiente turno de reconocimiento.
 - Se simplifica Recepción: se oculta la cuenta atrás técnica y el control avanzado de sensibilidad queda plegado.
 
 ## Pendientes que requieren recursos externos o pruebas reales

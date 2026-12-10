@@ -55,7 +55,7 @@ class LibiamaHubService : Service() {
     val coordinator = app.coordinator
 
     if (intent?.action == ACTION_STOP) {
-      blePresence.stop()\n      coordinator.captureCoordinator.stopMonitoring()
+      coordinator.captureCoordinator.stopMonitoring()
       coordinator.asrEngine.stopListening()
       coordinator.setHubServiceState(false)
       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -74,7 +74,7 @@ class LibiamaHubService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
-    coordinator.setHubServiceState(true)\n    blePresence.start()
+    coordinator.setHubServiceState(true)\n    coordinator.blePresence.start()
 
     serviceScope.launch {
       val settings = coordinator.prefs.getOnce()
@@ -138,7 +138,7 @@ class LibiamaHubService : Service() {
 
   override fun onDestroy() {
     val app = applicationContext as? LibiamaApplication
-    if (::blePresence.isInitialized) blePresence.stop()\n    app?.coordinator?.captureCoordinator?.stopMonitoring()
+    app?.coordinator?.blePresence?.stop()\n    app?.coordinator?.captureCoordinator?.stopMonitoring()
     app?.coordinator?.setHubServiceState(false)
     serviceScope.cancel()
     super.onDestroy()

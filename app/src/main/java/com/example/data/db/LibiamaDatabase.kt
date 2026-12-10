@@ -54,7 +54,7 @@ abstract class LibiamaDatabase : RoomDatabase() {
           context.applicationContext,
           LibiamaDatabase::class.java,
           "libiama_production.db"
-        ).fallbackToDestructiveMigration(dropAllTables = true).build().also { INSTANCE = it }
+        ).build().also { INSTANCE = it }
       }
     }
   }

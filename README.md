@@ -1073,7 +1073,7 @@ La biblioteca de frases debe cubrir como mínimo 30 expresiones equivalentes por
 
 La bandeja interna debe conservar cada evento aunque Android bloquee o el usuario silencie las notificaciones. Cada estado de entrega debe corresponder a una confirmación real.
 
-Todo esto es una especificación para implementar y probar. No se ha modificado el código Android ni se ha compilado una APK en esta revisión.
+Todo esto es una especificación para implementar y probar. Se han iniciado cambios Android en la rama `libiama-100-mejoras`, pero aún no se ha completado una compilación ni una validación física.
 
 
 ---
@@ -1085,3 +1085,24 @@ Se creó **[100_MEJORAS_LIBIAMA.md](100_MEJORAS_LIBIAMA.md)** con 100 mejoras co
 El documento distingue explícitamente los cambios de código ya aplicados en la rama `libiama-100-mejoras` de los trabajos pendientes. No se considera que las 100 mejoras estén terminadas hasta implementar y verificar cada una.
 
 **Importante:** el inventario actual del repositorio contiene seis archivos WAV. La biblioteca de 21 situaciones todavía necesita audios humanos diferenciados, con procedencia y licencia verificadas. No se utilizará TTS ni se presentarán recursos inexistentes como terminados.
+
+
+---
+
+## 23. Primeras mejoras implementadas: BLE y protección de datos
+
+En la rama `libiama-100-mejoras` se inició la implementación real de estas funciones:
+
+- Nuevo `BluetoothLePresenceManager`: escaneo BLE filtrado por el UUID de servicio de LIBIAMA y anuncios BLE de bajo consumo sin publicar el nombre ni datos personales.
+- El servicio Hub inicia y detiene el componente BLE junto con su ciclo de vida.
+- Las detecciones BLE se mantienen como señales no autenticadas: **no identifican propietarios ni activan por sí solas el estado “en casa”**.
+- Los paquetes LAN `PING` ahora también requieren firma y nonce válidos.
+- Se retiró el fallback destructivo de Room que podía borrar todas las tablas cuando faltaba una migración.
+
+### Pendiente antes de producción
+
+- Crear GATT y un emparejamiento autenticado por instalación.
+- Guardar los vínculos propietarios-dispositivos y permitir revocarlos.
+- Crear migraciones Room explícitas antes de cambiar el número de versión de la base de datos.
+- Solicitar y gestionar permisos BLE desde la interfaz, y validar escaneo/anuncio en segundo plano en cada teléfono.
+- Compilar y ejecutar pruebas. Estos cambios todavía no cuentan con una compilación verificada ni pruebas en J4, Redmi A2 y Redmi 10A.

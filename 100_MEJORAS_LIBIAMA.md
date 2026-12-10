@@ -154,3 +154,72 @@ Este documento convierte la revisión del código actual en 100 mejoras concreta
 - No se puede garantizar reconocimiento offline del servicio Android hasta probar cada teléfono y su paquete de idioma.
 - No se puede validar la sensibilidad real de golpes, eco, ruido ni consumo de batería sin ejecutar la aplicación en los dispositivos.
 - Esta rama no debe fusionarse con `main` hasta compilar y superar las pruebas correspondientes.
+
+---
+
+# Plan obligatorio adicional — Propietarios, Bluetooth y presencia del hogar
+
+Esta sección amplía las 100 mejoras. Son requisitos de producto; no deben marcarse como terminados hasta implementar, compilar y probar en los tres teléfonos.
+
+## K. Propietarios y datos persistentes (101–110)
+
+101. **PENDIENTE — Perfil de propietario principal:** guardar nombre, alias, teléfono, rol, preferencias, dispositivo principal vinculado y permisos. No confundir un propietario con un visitante ni con un dispositivo.
+102. **PENDIENTE — Varios propietarios:** permitir más de un propietario y distinguir propietario, familiar autorizado, acompañante y administrador del Hub.
+103. **PENDIENTE — Configuración inicial guiada:** al instalar, preguntar quién configura LIBIAMA, qué teléfono es el J4 Hub y cuáles son los teléfonos acompañantes.
+104. **PENDIENTE — Persistencia local real:** guardar propietarios y vínculos en Room/DataStore; restaurar el estado después de cerrar o reiniciar la app.
+105. **PENDIENTE — Copia de seguridad protegida:** exportación/restauración cifrada de perfiles, reglas y preferencias, sin incluir secretos en texto plano.
+106. **PENDIENTE — Edición y eliminación:** permitir corregir datos, cambiar propietario principal, transferir el Hub y borrar por completo un perfil.
+107. **PENDIENTE — Identidad estable:** asignar a cada instalación un identificador aleatorio propio; no usar solo el nombre del teléfono ni la dirección MAC como identidad.
+108. **PENDIENTE — Relación propietario-dispositivo:** vincular explícitamente uno o varios dispositivos autorizados a cada propietario y permitir revocar un vínculo.
+109. **PENDIENTE — Estados de presencia separados:** distinguir “detectado cerca”, “conectado a la red local”, “confirmado en casa”, “sin señal” y “estado desconocido”.
+110. **PENDIENTE — Protección de datos:** minimizar números y datos personales, pedir autorización al vincular un teléfono y evitar mostrar datos privados en dispositivos no autorizados.
+
+## L. Bluetooth: detectar, anunciarse y reconectar (111–122)
+
+111. **PENDIENTE — Escaneo BLE real:** implementar Bluetooth Low Energy (BLE) mediante BluetoothLeScanner para localizar anuncios de las instalaciones LIBIAMA cercanas. El escaneo clásico startDiscovery() que existe ahora no sustituye BLE.
+112. **PENDIENTE — Anuncio BLE propio:** implementar BluetoothLeAdvertiser para que el J4 y los teléfonos acompañantes puedan anunciar que LIBIAMA está disponible, cuando el hardware y Android lo permitan.
+113. **PENDIENTE — Servicio y característica GATT:** definir un servicio BLE LIBIAMA con identificador de instalación, versión de protocolo, capacidades y desafío de autenticación; no publicar nombre, teléfono ni datos del propietario en el anuncio.
+114. **PENDIENTE — Escaneo y anuncio simultáneos:** coordinar ambos modos sin bloquear el micrófono, agotar la batería ni dejar el adaptador en un ciclo de reinicio.
+115. **PENDIENTE — Servicio en segundo plano:** integrar BLE con el servicio en primer plano y los tipos/permisos Android adecuados; mostrar estado y explicar cuándo el sistema operativo limita la ejecución.
+116. **PENDIENTE — Permisos por versión:** gestionar BLUETOOTH_SCAN, BLUETOOTH_CONNECT y BLUETOOTH_ADVERTISE desde Android 12; para Android 11 o inferior, gestionar permisos y requisitos de ubicación aplicables al escaneo.
+117. **PENDIENTE — Emparejamiento seguro:** vincular con código/QR o confirmación en ambos teléfonos y establecer claves por dispositivo; no confiar en que un dispositivo cercano es propietario solo por anunciar BLE.
+118. **PENDIENTE — Reconexión y caducidad:** actualizar último contacto, evitar duplicados y marcar un dispositivo como no detectado después de un intervalo configurable y varias comprobaciones fallidas.
+119. **PENDIENTE — Compatibilidad y fallback:** si un modelo no admite anuncio BLE simultáneo o Android lo restringe, usar descubrimiento por Wi-Fi local/NSD cuando exista; indicar la limitación sin simular que BLE funciona.
+120. **PENDIENTE — Estado de Bluetooth visible:** mostrar Bluetooth apagado, permiso pendiente, escaneando, anunciando, teléfono detectado, vinculado y error, con acciones de recuperación.
+121. **PENDIENTE — Pruebas reales BLE:** verificar J4, Redmi A2 y Redmi 10A en primer plano, pantalla apagada, ahorro de batería, reinicio y pérdida de alcance.
+122. **PENDIENTE — Privacidad BLE:** usar identificadores rotatorios o tokens temporales autenticados; no rastrear teléfonos ajenos ni almacenar historiales de proximidad innecesarios.
+
+## M. Presencia fiable y automatizaciones del hogar (123–132)
+
+123. **PENDIENTE — Presencia por evidencias:** combinar BLE autenticado, conexión Wi-Fi local y confirmación voluntaria; no declarar “está en casa” por un simple escaneo aislado.
+124. **PENDIENTE — Confianza explicable:** guardar qué señal justificó el estado y la hora de la última confirmación; evitar porcentajes inventados.
+125. **PENDIENTE — Antifalsos positivos:** filtrar señales intermitentes, teléfonos que pasan por fuera de la vivienda y dispositivos con nombre parecido.
+126. **PENDIENTE — Propietario presente:** marcar “hay un propietario confirmado en casa” solo si al menos un dispositivo vinculado y autenticado cumple las reglas de presencia.
+127. **PENDIENTE — Nadie confirmado:** si no hay señales suficientes, usar “no se pudo confirmar presencia”, no afirmar automáticamente que la casa está vacía.
+128. **PENDIENTE — Llegada y salida:** generar un único evento de llegada/salida con histéresis y periodo de gracia, evitando notificaciones repetidas.
+129. **PENDIENTE — Modos automáticos:** permitir reglas configurables para EN_CASA, AUSENTE y NOCTURNO basadas en presencia confirmada, horario y decisión manual.
+130. **PENDIENTE — Reglas por propietario:** respetar horarios, preferencias de aviso, permisos y estado de disponibilidad de cada propietario.
+131. **PENDIENTE — Panel de presencia:** mostrar quién está confirmado, qué dispositivo lo confirma, última vez detectado y si la información está desactualizada; sin mapa ni ubicación precisa.
+132. **PENDIENTE — Pruebas de escenarios:** probar llegada, salida, Bluetooth apagado, Wi-Fi caído, batería agotada, teléfono reiniciado y dos propietarios presentes.
+
+## N. Requisitos transversales que bloquean una versión estable (133–140)
+
+133. **BLOQUEANTE — Migraciones de base de datos:** retirar fallbackToDestructiveMigration(dropAllTables = true) antes de producción. Actualmente una migración ausente puede borrar propietarios, visitas, audios y dispositivos. Crear migraciones Room verificadas y copias de seguridad.
+134. **BLOQUEANTE — Autenticación de red:** revisar el tratamiento de paquetes PING: ahora se permite procesar PING sin autenticación. La detección de dispositivos debe autenticar el vínculo antes de marcarlos autorizados o presentes.
+135. **BLOQUEANTE — Identidad, no nombre:** no vincular propietarios por coincidencia de nombre del dispositivo ni por dirección Bluetooth/IP que pueda cambiar; usar ID de instalación y credencial revocable.
+136. **BLOQUEANTE — Estado persistente de dispositivo:** guardar tipo de transporte, último anuncio BLE, última conexión autenticada, última señal y motivo de pérdida.
+137. **BLOQUEANTE — Revisión de permisos y batería:** probar permisos denegados y restricciones de segundo plano en Android 8–14; no prometer detección permanente si el fabricante o el sistema la suspenden.
+138. **BLOQUEANTE — Servicio Hub recuperable:** revisar arranque tras reinicio, notificación persistente, cierre inesperado, actualización de app y recuperación sin iniciar dos servicios duplicados.
+139. **BLOQUEANTE — Pruebas automatizadas:** añadir pruebas de repositorios, migraciones, autenticación, presencia, BLE y máquina de estados antes de dar por válida la función.
+140. **BLOQUEANTE — Validación física:** no declarar terminada la presencia automática hasta probar con los tres modelos reales, con pantalla apagada y a distintas distancias dentro y fuera de la vivienda.
+
+## Orden recomendado de ejecución
+
+1. **Primero: proteger los datos.** Migraciones Room, perfiles de propietario y vínculos estables.
+2. **Segundo: identidad y seguridad.** Emparejamiento autenticado, revocación y rechazo de paquetes no autenticados.
+3. **Tercero: BLE real.** Escaneo, anuncio, GATT, permisos por versión y servicio de segundo plano.
+4. **Cuarto: presencia.** Reglas de confirmación, caducidad, histéresis y estados visibles.
+5. **Quinto: automatizaciones.** Modos de casa y avisos basados en presencia confirmada.
+6. **Sexto: pruebas y optimización.** J4 como Hub de bajo consumo; Redmi A2 y Redmi 10A como acompañantes.
+
+**Criterio de aceptación:** si el teléfono no está vinculado y autenticado, LIBIAMA no debe identificar a su dueño ni cambiar su presencia a “en casa”. Si Bluetooth está apagado o el sistema limita el escaneo/anuncio, debe mostrar el estado real y recurrir a Wi-Fi local si está disponible. Nunca debe inventar una presencia ni borrar los datos guardados por una migración fallida.

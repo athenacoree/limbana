@@ -42,12 +42,12 @@ class LibiamaHubService : Service() {
     }
   }
 
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)\n  private lateinit var blePresence: BluetoothLePresenceManager
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
   override fun onCreate() {
     super.onCreate()
     NotificationHelper.createChannels(this)
-    LibiamaTelecomBridge.ensurePhoneAccountRegistered(this)\n    blePresence = BluetoothLePresenceManager(this)
+    LibiamaTelecomBridge.ensurePhoneAccountRegistered(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,7 +74,8 @@ class LibiamaHubService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
-    coordinator.setHubServiceState(true)\n    coordinator.blePresence.start()
+    coordinator.setHubServiceState(true)
+    coordinator.blePresence.start()
 
     serviceScope.launch {
       val settings = coordinator.prefs.getOnce()
@@ -138,7 +139,9 @@ class LibiamaHubService : Service() {
 
   override fun onDestroy() {
     val app = applicationContext as? LibiamaApplication
-    app?.coordinator?.blePresence?.stop()\n    app?.coordinator?.captureCoordinator?.stopMonitoring()
+    app?.coordinator?.blePresence?.stop()
+    app?.coordinator?.blePresence?.stop()
+    app?.coordinator?.captureCoordinator?.stopMonitoring()
     app?.coordinator?.setHubServiceState(false)
     serviceScope.cancel()
     super.onDestroy()

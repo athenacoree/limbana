@@ -176,8 +176,8 @@ Esta sección amplía las 100 mejoras. Son requisitos de producto; no deben marc
 
 ## L. Bluetooth: detectar, anunciarse y reconectar (111–122)
 
-111. **PENDIENTE — Escaneo BLE real:** implementar Bluetooth Low Energy (BLE) mediante BluetoothLeScanner para localizar anuncios de las instalaciones LIBIAMA cercanas. El escaneo clásico startDiscovery() que existe ahora no sustituye BLE.
-112. **PENDIENTE — Anuncio BLE propio:** implementar BluetoothLeAdvertiser para que el J4 y los teléfonos acompañantes puedan anunciar que LIBIAMA está disponible, cuando el hardware y Android lo permitan.
+111. **APLICADO EN RAMA (base inicial):** Se añadió `BluetoothLePresenceManager` con escaneo BLE filtrado por UUID LIBIAMA y reporte de RSSI/última detección. Aún falta autenticar cada anuncio y persistir vínculos de propietarios. — Escaneo BLE real: implementar Bluetooth Low Energy (BLE) mediante BluetoothLeScanner para localizar anuncios de las instalaciones LIBIAMA cercanas. El escaneo clásico startDiscovery() que existe ahora no sustituye BLE.
+112. **APLICADO EN RAMA (base inicial):** El Hub inicia anuncios BLE de bajo consumo con UUID de servicio y sin publicar el nombre ni datos personales. Aún falta GATT y autenticación bidireccional. — Anuncio BLE propio: implementar BluetoothLeAdvertiser para que el J4 y los teléfonos acompañantes puedan anunciar que LIBIAMA está disponible, cuando el hardware y Android lo permitan.
 113. **PENDIENTE — Servicio y característica GATT:** definir un servicio BLE LIBIAMA con identificador de instalación, versión de protocolo, capacidades y desafío de autenticación; no publicar nombre, teléfono ni datos del propietario en el anuncio.
 114. **PENDIENTE — Escaneo y anuncio simultáneos:** coordinar ambos modos sin bloquear el micrófono, agotar la batería ni dejar el adaptador en un ciclo de reinicio.
 115. **PENDIENTE — Servicio en segundo plano:** integrar BLE con el servicio en primer plano y los tipos/permisos Android adecuados; mostrar estado y explicar cuándo el sistema operativo limita la ejecución.

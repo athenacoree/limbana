@@ -412,6 +412,27 @@ class IntentEntityParserTest {
     assertAllVariants(VisitorIntent.SOLICITAR_LLAMADA, variants)
   }
 
+
+  @Test
+  fun wakeWordAliasesAndCubanDoorGreetingsAreSalutations() {
+    val variants = listOf(
+      "LIBIAMA",
+      "Libiana",
+      "Libana",
+      "LIBIAMA hola",
+      "Hola señora",
+      "Buenas señora",
+      "Hola muchacho",
+      "Buenas muchacho",
+      "Buenos días",
+      "Qué tal",
+    )
+    variants.forEach { phrase ->
+      assertEquals("Failed on wake word/greeting: '$phrase'", VisitorIntent.SALUDO,
+        IntentEntityParser.parse(phrase, emptyList(), residents).intent)
+    }
+  }
+
   @Test
   fun negationsCasualMentionsAmbiguityAndZeroVisitorHallucination() {
     // 1. Negation guards

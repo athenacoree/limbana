@@ -215,7 +215,7 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
       }
     }
 
-    // 4. Vosk Offline y Memoria Galaxy J4
+    // 4. Reconocimiento Android principal y Vosk opcional
     item {
       GelPanel {
         Row(
@@ -226,16 +226,20 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
           Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
             Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("4. Voz Offline Vosk y Memoria J4", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("4. Reconocimiento de voz", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
           }
           StatusPill(
-            label = if (caps.hasEmbeddedVoskModel) "Modelo en disco" else "Sin modelo ZIP",
-            color = if (caps.hasEmbeddedVoskModel) ext.onlineAccent else ext.warningAccent
+            label = when {
+              caps.hasAndroid12OnDeviceSpeech -> "Android local disponible"
+              caps.hasSystemSpeechService -> "Servicio Android disponible"
+              else -> "Android no disponible"
+            },
+            color = if (caps.hasSystemSpeechService) ext.onlineAccent else ext.warningAccent
           )
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-          "RAM libre actual: ${caps.availableRamMb} MB (Mínimo seguro Vosk: 380 MB) • Motor: ${asrMode.label}",
+          "Android es el motor principal. Vosk solo se carga como respaldo si Android falla y hay memoria suficiente. RAM libre: ${caps.availableRamMb} MB • Motor actual: ${asrMode.label}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -265,7 +269,7 @@ fun SettingsScreen(viewModel: LibiamaViewModel) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Column(modifier = Modifier.weight(1f)) {
             Text("Respaldo en Modo Ligero", style = MaterialTheme.typography.titleSmall)
-            Text("Activa escucha por botones/energía si no hay RAM o modelo Vosk", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Mantiene las funciones esenciales si ningún motor de texto puede escuchar", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           Switch(checked = settings.lightweightAsrFallbackEnabled, onCheckedChange = { viewModel.setLightweightAsrFallback(it) })
         }

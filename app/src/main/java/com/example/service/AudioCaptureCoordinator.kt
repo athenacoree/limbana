@@ -52,6 +52,7 @@ class AudioCaptureCoordinator(
   val liveLevel: StateFlow<Float> = knockMonitor.currentLevel
 
   private var captureJob: Job? = null
+  @Volatile private var activeRecorder: AudioRecord? = null
   private var asrListener: ((ShortArray, Int) -> Unit)? = null
   private var sampleBuffer: MutableList<Short>? = null
   private var sampleTargetCount: Int = 0
@@ -137,6 +138,7 @@ class AudioCaptureCoordinator(
           AudioFormat.ENCODING_PCM_16BIT,
           minBuf
         )
+        activeRecorder = recorder
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
           val msg = "No se pudo inicializar el micrófono en este teléfono."
           _lastError.value = msg
@@ -175,6 +177,7 @@ class AudioCaptureCoordinator(
           recorder?.stop()
           recorder?.release()
         }
+        if (activeRecorder === recorder) activeRecorder = null
       }
     }
   }
@@ -276,6 +279,9 @@ class AudioCaptureCoordinator(
   private fun stopCaptureInternal(targetState: MicOwnerState) {
     _ownerState.value = targetState
     knockMonitor.setMonitoringActive(false, _lastError.value)
+    // AudioRecord.read() can block the IO coroutine. stop() unblocks it so the finally
+    // block can release the hardware before Android SpeechRecognizer claims the mic.
+    runCatching { activeRecorder?.stop() }
     captureJob?.cancel()
     captureJob = null
   }

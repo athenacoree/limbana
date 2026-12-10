@@ -1074,3 +1074,14 @@ La biblioteca de frases debe cubrir como mínimo 30 expresiones equivalentes por
 La bandeja interna debe conservar cada evento aunque Android bloquee o el usuario silencie las notificaciones. Cada estado de entrega debe corresponder a una confirmación real.
 
 Todo esto es una especificación para implementar y probar. No se ha modificado el código Android ni se ha compilado una APK en esta revisión.
+
+
+---
+
+## 22. Revisión de 100 mejoras priorizadas
+
+Se creó **[100_MEJORAS_LIBIAMA.md](100_MEJORAS_LIBIAMA.md)** con 100 mejoras concretas organizadas en diez áreas: voz y conversación, detección de puerta, recepción automática, audios, interfaz, notificaciones, llamadas, dispositivos, privacidad y pruebas.
+
+El documento distingue explícitamente los cambios de código ya aplicados en la rama `libiama-100-mejoras` de los trabajos pendientes. No se considera que las 100 mejoras estén terminadas hasta implementar y verificar cada una.
+
+**Importante:** el inventario actual del repositorio contiene seis archivos WAV. La biblioteca de 21 situaciones todavía necesita audios humanos diferenciados, con procedencia y licencia verificadas. No se utilizará TTS ni se presentarán recursos inexistentes como terminados.

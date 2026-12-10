@@ -272,7 +272,7 @@ fun LibiamaAppShell(viewModel: LibiamaViewModel) {
       LibiamaModuleSpec(ROUTE_AUTOMATIONS, "Automatizaciones", "Reglas y códigos SMS", Icons.Rounded.AutoAwesome),
       LibiamaModuleSpec(ROUTE_DEVICES, "Dispositivos", "Equipos Wi-Fi y Bluetooth", Icons.Rounded.Devices),
       LibiamaModuleSpec(ROUTE_ACTIVITY, "Actividad", "Bandeja, historial y avisos", Icons.Rounded.History),
-      LibiamaModuleSpec(ROUTE_SETTINGS, "Ajustes", "Sistema, Vosk J4 y diagnóstico", Icons.Rounded.Settings)
+      LibiamaModuleSpec(ROUTE_SETTINGS, "Ajustes", "Sistema, voz y diagnóstico", Icons.Rounded.Settings)
     )
   }
 

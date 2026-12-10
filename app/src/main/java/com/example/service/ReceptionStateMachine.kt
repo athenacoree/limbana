@@ -50,7 +50,7 @@ interface ReceptionHostBridge {
 
 /**
  * 15-state automatic receptionist state machine.
- * Coordinates knock/VAD -> human pre-recorded audio prompt -> offline Vosk listening window ->
+ * Coordinates knock/VAD -> human pre-recorded audio prompt -> Android-first ASR conversation turn ->
  * Spanish NLU -> resident availability/schedule -> notification & internal call -> automatic mailbox capture.
  */
 class ReceptionStateMachine(
@@ -107,21 +107,48 @@ class ReceptionStateMachine(
       EventCategory.RECEPCION,
       EventSeverity.INFO,
       "Voz detectada automáticamente",
-      "Se abrió ventana de escucha (${settings.receptionListenTimeoutSeconds}s) al detectar habla.",
+      "Se abrió un turno de conversación automática al detectar habla (silencio natural + límite de seguridad).",
       episodeId
     )
-    _lastResponseConfirmation.value = "Escuchando tu voz (${settings.receptionListenTimeoutSeconds}s)..."
+    _lastResponseConfirmation.value = "Escuchando tu voz… puedes hablar con naturalidad."
     hostBridge.onEpisodeAutomationEvent(com.example.data.model.AutomationTrigger.VISITA_DETECTADA, detectedEp)
 
-    if (settings.voiceRecognitionEnabled) {
-      beginListeningTurn(scope, episodeId)
+    // A voice onset is treated as a visitor arrival too: greet first, then listen for
+    // the visitor's request. This gives people who say "hola/buenas" a spoken response.
+    val greetingSituation = if (settings.homeMode == HomeMode.NOCTURNO) {
+      AudioSituation.NOCTURNO
     } else {
-      val greetingSituation = if (settings.homeMode == HomeMode.NOCTURNO) {
-        AudioSituation.NOCTURNO
-      } else {
-        AudioSituation.SALUDO_INICIAL
+      AudioSituation.SALUDO_INICIAL
+    }
+    val greetingClip = playHumanSituation(greetingSituation, episodeId)
+    val greetingEp = detectedEp.copy(
+      state = ReceptionEpisodeState.GREETING_PLAYING,
+      playedSituation = greetingSituation,
+      playedClipTitle = greetingClip?.title ?: missingLabel(greetingSituation),
+      updatedAtMillis = System.currentTimeMillis()
+    )
+    persistEpisode(greetingEp)
+    addTurn(
+      episodeId,
+      "LIBIAMA",
+      greetingClip?.title ?: greetingSituation.suggestedScript,
+      decisionReason = "Bienvenida automática tras detectar voz",
+      situation = greetingSituation
+    )
+    _lastResponseConfirmation.value = "Voz detectada → ${greetingClip?.title ?: greetingSituation.suggestedScript}"
+
+    if (settings.voiceRecognitionEnabled) {
+      listenFollowUpJob?.cancel()
+      listenFollowUpJob = scope.launch {
+        val waitMs = if (greetingClip != null) {
+          ((greetingClip.durationSeconds).coerceIn(1, 5) * 1000L) + 350L
+        } else {
+          150L
+        }
+        delay(waitMs)
+        beginListeningTurn(scope, episodeId)
       }
-      val greetingClip = playHumanSituation(greetingSituation, episodeId)
+    } else {
       val notifyState = hostBridge.dispatchEpisodeNotification(
         origin = NotificationOrigin.RECEPCION,
         priority = NotificationPriority.ALTA,
@@ -133,15 +160,12 @@ class ReceptionStateMachine(
         startInternalCallIfOnline = false
       )
       persistEpisode(
-        detectedEp.copy(
+        greetingEp.copy(
           state = ReceptionEpisodeState.WAITING_FOR_RESIDENT,
-          playedSituation = greetingSituation,
-          playedClipTitle = greetingClip?.title ?: missingLabel(greetingSituation),
           residentNotifyState = notifyState,
           updatedAtMillis = System.currentTimeMillis()
         )
       )
-      _lastResponseConfirmation.value = "Voz detectada → ${greetingClip?.title ?: greetingSituation.suggestedScript}"
     }
   }
 
@@ -278,7 +302,7 @@ class ReceptionStateMachine(
         updatedAtMillis = System.currentTimeMillis()
       )
       persistEpisode(listeningEp)
-      _lastResponseConfirmation.value = "Escuchando respuesta (${settings.receptionListenTimeoutSeconds}s)..."
+      _lastResponseConfirmation.value = "Escuchando respuesta… puedes continuar hablando."
 
       asrEngine.startListeningWindow(
         scope = scope,
@@ -330,9 +354,9 @@ class ReceptionStateMachine(
       val heard = asrResult.voiceDetectedInWindow
       val title = if (heard) "Voz captada en recepción" else "Visita en recepción"
       val body = if (heard) {
-        "Se detectó habla en recepción (${settings.receptionListenTimeoutSeconds}s). Esperando respuesta o acción rápida."
+        "Se detectó habla en recepción, pero no se obtuvo texto claro. La visita queda pendiente de atención."
       } else {
-        "Ventana de escucha completada (${settings.receptionListenTimeoutSeconds}s). ${asrResult.statusReason}"
+        "Turno de escucha completado. ${asrResult.statusReason}"
       }
       val notifyState = hostBridge.dispatchEpisodeNotification(
         origin = NotificationOrigin.RECEPCION,
@@ -534,7 +558,7 @@ class ReceptionStateMachine(
         )
         persistEpisode(askEp)
         addTurn(episodeId, "LIBIAMA", clip?.title ?: promptSit.suggestedScript, decisionReason = "Invitar al visitante a indicar motivo", situation = promptSit)
-        _lastResponseConfirmation.value = "Saludo oído → pidiendo motivo (${settings.receptionListenTimeoutSeconds}s)"
+        _lastResponseConfirmation.value = "Saludo oído → preguntando el motivo de la visita."
         listenFollowUpJob?.cancel()
         listenFollowUpJob = scope.launch {
           val waitMs = if (clip != null) ((clip.durationSeconds).coerceIn(1, 5) * 1000L) + 350L else 180L

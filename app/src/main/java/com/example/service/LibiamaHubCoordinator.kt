@@ -144,6 +144,9 @@ class LibiamaHubCoordinator(
 
     coordinatorScope.launch {
       wifiMesh.discoveredPeers.collect { peer ->
+        // NSD announcements are unauthenticated hints only. Do not persist them as
+        // online devices, reconcile owner presence, or send queued private messages.
+        if (!peer.authenticated) return@collect
         repository.upsertDiscoveredDevice(
           name = peer.senderName,
           model = peer.senderModel,
@@ -154,15 +157,13 @@ class LibiamaHubCoordinator(
           port = peer.senderPort,
           udpAudioPort = peer.udpAudioPort,
           isHub = peer.isHub,
-          isAuthorized = peer.authenticated,
+          isAuthorized = true,
           signalStrength = 90,
           batteryPercent = peer.batteryPercent,
           isCharging = peer.isCharging,
           supportsVoskOffline = peer.supportsVoskOffline
         )
-        if (peer.authenticated) {
-          reconcilePresenceFromDevice(peer.senderName, peer.senderIp, PresenceState.EN_CASA_WIFI, 92)
-        }
+        reconcilePresenceFromDevice(peer.senderName, peer.senderIp, PresenceState.EN_CASA_WIFI, 92)
         flushPendingMessagesFor(peer.senderIp, peer.senderPort)
       }
     }

@@ -8,6 +8,7 @@ import com.example.service.AudioCaptureCoordinator
 import com.example.service.AudioKnockMonitor
 import com.example.service.AudioLibraryEngine
 import com.example.service.BluetoothHubManager
+import com.example.service.BluetoothLePresenceManager
 import com.example.service.DeviceCapabilityProfiler
 import com.example.service.EmbeddedVoskAsrEngine
 import com.example.service.LibiamaCallManager

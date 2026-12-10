@@ -188,7 +188,7 @@ class LocalWifiMeshManager(
 
         val signable = "$type|$senderName|$title|$body|$callId|$nonce|$ts"
         val authOk = security.verifyLanPacket(currentHomeToken, signable, signature, nonce, ts)
-        if (!authOk && type != "PING") {
+        if (!authOk) {
           _rejectedPackets.tryEmit("Paquete LAN rechazado (firma o nonce inválido) de $senderName")
           return
         }

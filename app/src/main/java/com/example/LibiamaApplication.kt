@@ -63,7 +63,8 @@ class LibiamaApplication : Application() {
       speakerEngine = speakerEngine,
       audioEngine = audioEngine,
       wifiMesh = wifiMesh,
-      bluetoothManager = BluetoothHubManager(this),\n      blePresence = BluetoothLePresenceManager(this),
+      bluetoothManager = BluetoothHubManager(this),
+      blePresence = BluetoothLePresenceManager(this),
       telephony = telephony,
       callManager = callManager
     )

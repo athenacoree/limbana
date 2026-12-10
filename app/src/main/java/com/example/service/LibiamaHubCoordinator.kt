@@ -49,7 +49,7 @@ class LibiamaHubCoordinator(
   val speakerEngine: SpeakerProfileEngine,
   val audioEngine: AudioLibraryEngine,
   val wifiMesh: LocalWifiMeshManager,
-  val bluetoothManager: BluetoothHubManager,
+  val bluetoothManager: BluetoothHubManager,\n  val blePresence: BluetoothLePresenceManager,
   val telephony: TelephonySmsController,
   val callManager: LibiamaCallManager
 ) : ReceptionHostBridge {
@@ -159,7 +159,7 @@ class LibiamaHubCoordinator(
           isCharging = peer.isCharging,
           supportsVoskOffline = peer.supportsVoskOffline
         )
-        reconcilePresenceFromDevice(peer.senderName, peer.senderIp, PresenceState.EN_CASA_WIFI, 92)
+        if (peer.authenticated) {\n          reconcilePresenceFromDevice(peer.senderName, peer.senderIp, PresenceState.EN_CASA_WIFI, 92)\n        }
         flushPendingMessagesFor(peer.senderIp, peer.senderPort)
       }
     }

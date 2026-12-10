@@ -110,7 +110,7 @@ class EmbeddedVoskAsrEngine(
   ) {
     stopListening()
     abortRequested.set(false)
-    val boundedTimeout = timeoutSeconds.coerceIn(30, 90)
+    val boundedTimeout = timeoutSeconds.coerceIn(15, 90)
     _listenTotalSeconds.value = boundedTimeout
     _listenRemainingSeconds.value = boundedTimeout
     _voiceEnergyDetectedInWindow.value = false
@@ -491,7 +491,7 @@ class EmbeddedVoskAsrEngine(
         } else if (_voiceEnergyDetectedInWindow.value) {
           _statusNote.value = "Voz detectada • continúa hablando (límite de seguridad ${remSec}s)"
         } else {
-          _statusNote.value = "Escuchando ahora... habla (${remSec}s)"
+          _statusNote.value = "Esperando voz • puedes hablar"
         }
         delay(250L)
       }
@@ -528,9 +528,9 @@ class EmbeddedVoskAsrEngine(
   ) {
     _engineMode.value = AsrEngineMode.LIGHTWEIGHT_FALLBACK
     _isListening.value = true
-    val safeSec = timeoutSeconds.coerceIn(3, 18)
+    val safeSec = timeoutSeconds.coerceIn(15, 90)
     _listenRemainingSeconds.value = safeSec
-    _statusNote.value = "Escuchando tu voz (${safeSec}s)..."
+    _statusNote.value = "Esperando voz; el turno termina al detectar silencio o alcanzar el límite de seguridad."
 
     if (captureCoordinator.ownerState.value == MicOwnerState.IDLE ||
       captureCoordinator.ownerState.value == MicOwnerState.ERROR
@@ -558,13 +558,13 @@ class EmbeddedVoskAsrEngine(
         val remSec = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, safeSec)
         _listenRemainingSeconds.value = remSec
         _statusNote.value = if (heardVoice) {
-          "¡Voz detectada en micrófono! (${remSec}s)"
+          "Voz detectada • continúa hablando"
         } else {
           "Escuchando ahora... habla (${remSec}s)"
         }
 
-        // Complete ~1.9s after visitor finishes speaking (with at least 3s listening window)
-        if (heardVoice && (now - startedAt) >= 3000L && (now - lastVoiceMs) >= 1900L && !captureCoordinator.isVadActive.value) {
+        // Complete after a natural quiet pause; keep listening up to the safety ceiling if nobody speaks.
+        if (heardVoice && (now - startedAt) >= 3000L && (now - lastVoiceMs) >= 2600L && !captureCoordinator.isVadActive.value) {
           break
         }
         delay(180L)
@@ -576,9 +576,9 @@ class EmbeddedVoskAsrEngine(
 
       if (!abortRequested.get()) {
         val reason = if (heardVoice) {
-          "Voz detectada (${safeSec}s). Sin diccionario Vosk/Google offline para pasar a texto; visita registrada y notificada."
+          "Se detectó voz, pero no hay motor de texto disponible. La visita queda pendiente de atención."
         } else {
-          "Espera completada (${safeSec}s) sin voz clara; notificación enviada al hogar."
+          "Terminó el tiempo máximo de espera sin voz clara. La visita queda pendiente de atención."
         }
         _statusNote.value = reason
         onCompleted(
